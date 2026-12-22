@@ -1,0 +1,12 @@
+{
+  "demo.faculty1@example.edu": {
+    "name": "Dr. Demo One",
+    "subject": "Artificial Intelligence",
+    "password_hash": "$2b$12$R1OG52Dhs5wEeL1ZVVhPAOTLOS1oPfmap81P3rMPoDsgVNImdr.BG"
+  },
+  "demo.faculty2@example.edu": {
+    "name": "Prof. Demo Two",
+    "subject": "Data Science",
+    "password_hash": "$2b$12$ff.OcnlxH/HqUS8GgI1jsOvQMMw9wfNlWWh22QLWs7AIH5LSVpK8i"
+  }
+}

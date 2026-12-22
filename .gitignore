@@ -1,0 +1,46 @@
+# Python / virtual environments
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+credentials.json
+*service-account*.json
+# any other key/credential JSON in the project root
+/*.json
+!/faculty_accounts.example.json
+faculty_accounts.json
+.vscode/credentials.json
+
+# Call audio, transcripts and student data
+*.wav
+*.mp3
+transcripts.txt
+data/
+
+# Local audit / review artifacts
+SYSTEM_AUDIT.md
+code_for_review.zip
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+__MACOSX/
+
+# AI coding tool folders
+.claude/
+.gemini/
+.antigravity/
+.cursor/
+.agent/
+.agents/
+.windsurf/
+.codeium/
+.continue/
+.aider*
