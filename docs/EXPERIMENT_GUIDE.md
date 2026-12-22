@@ -27,7 +27,10 @@ benchmark, and summarising live calls.
   (age, gender, region); each language (English, Telugu, Hindi) and some
   code-mixed replies ("bachche ko fever hai").
 - Cover every reason (SICK, TRAVEL, FUNCTION, BUSY, CALLBACK, NOT_INTERESTED,
-  OTHER), roughly balanced, so macro-F1 is meaningful.
+  PARENT_UNAWARE, OTHER), roughly balanced, so macro-F1 is meaningful.
+- Include natural, code-mixed replies with English words inside Telugu or
+  Hindi ("classes", "attendance") and slang: these are where the keyword
+  classifier and the understanding step differ most.
 - Name files predictably, e.g. `te_S01_03.m4a` (language, speaker, take).
 
 ## 3. labels.csv format
@@ -46,7 +49,7 @@ en_S03_01.m4a,en,We went to our village for a festival,TRAVEL,S03
 | `file` | Audio file name inside the folder |
 | `language` | `en`, `te` or `hi`: the language actually spoken |
 | `reference_transcript` | Exactly what was said, in the original script (Telugu/Devanagari for te/hi) |
-| `expected_reason` | One of SICK, TRAVEL, FUNCTION, BUSY, CALLBACK, NOT_INTERESTED, OTHER |
+| `expected_reason` | One of SICK, TRAVEL, FUNCTION, BUSY, CALLBACK, NOT_INTERESTED, PARENT_UNAWARE, OTHER |
 | `speaker_id` | Anonymous speaker ID |
 
 Save the file as UTF-8 (in Excel: *CSV UTF-8*). Punctuation in the reference
@@ -99,8 +102,13 @@ before dividing.
 
 Every processed reply from a live call is appended to
 `data/experiments/results.jsonl` with timestamp, id (CallSid), source, roll,
-expected and detected language, engine, original and English text, predicted
-reason, needs_review, latencies, confidence and audio file.
+expected and detected language, engine, original text, literal translation,
+English meaning, predicted reason and `reason_source`, **both** the keyword
+result (`keyword_reason`) and the model result (`llm_reason`,
+`llm_confidence`, `llm_error`, `llm_cost_inr`), key phrase, likely misheard
+words, needs_review, latencies (including `understand`), confidence and audio
+file. Comparing `keyword_reason` and `llm_reason` against your
+`expected_reason` gives the keyword-vs-model accuracy for the paper.
 
 ```bash
 # 1. Make a sheet to fill in: one line per live reply
@@ -118,3 +126,23 @@ python scripts/summarize_live.py
 
 Only rows with an `expected_reason` count towards accuracy and macro-F1. WER
 and CER are computed only where `reference_transcript` is filled in.
+
+## 6. Re-running the understanding step: `scripts/reprocess_rows.py`
+
+To compare the keyword classifier and the understanding step on calls that
+were already made (for example after changing the prompt):
+
+```bash
+# Dry run (default): re-runs only the keyword classifier, prints the
+# estimated Sarvam cost, writes the CSV. No Sarvam calls.
+python scripts/reprocess_rows.py 2026-12-22_CSE_Math_A
+
+# Real run: asks for confirmation, then calls the chat model for each row
+python scripts/reprocess_rows.py 2026-12-22_CSE_Math_A --run
+```
+
+The CSV (`data/experiments/reprocess-<worksheet>.csv`) has the original
+transcript, literal translation, the reason saved in the sheet, the keyword
+reason, the model reason, English meaning, key phrase, likely misheard words
+and the model's confidence. Rows without a parent's words (no answer,
+voicemail, silence) are skipped. The worksheet itself is never changed.

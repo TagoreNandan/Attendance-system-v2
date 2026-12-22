@@ -2,9 +2,10 @@
 
 When a student is absent, the faculty member pastes the roll numbers into a
 dashboard. The server phones each parent through Twilio, asks for the reason,
-and saves the spoken reply, its English translation and a detected reason
-(SICK, TRAVEL, FUNCTION, BUSY, CALLBACK, NOT_INTERESTED, OTHER) to Google
-Sheets. Replies in Telugu and Hindi are translated with Sarvam AI. Calls
+and saves the spoken reply, what it means in English and a detected reason
+(SICK, TRAVEL, FUNCTION, BUSY, CALLBACK, NOT_INTERESTED, PARENT_UNAWARE, OTHER)
+to Google Sheets. Replies are understood with Sarvam AI (translation and a
+chat model), with a keyword classifier as fallback. Calls
 answered by voicemail are detected and saved as `VOICEMAIL`.
 
 ## How it fits together
@@ -69,6 +70,68 @@ Telugu voice ever fails, set `SPEAK_TELUGU_LINES_IN_ENGLISH = True` in
 `prompts.py`: the questions are then spoken in English while Twilio still
 listens for Telugu.
 
+### Understanding the answer
+
+Twilio's transcript of a natural reply can contain misheard English words
+(in a Telugu reply "classes" became "క్వాలిటీస్", "attendance" became
+"అపెండెన్స్మెంట్") and slang ("బంక కొట్టొద్దు" = "don't bunk class"), and a
+word-for-word translation of it can be poor. So every reply goes through:
+
+1. **Literal translation** (Telugu/Hindi only): Sarvam translate, in
+   `modern-colloquial` mode (`SARVAM_TRANSLATE_MODE`), saved as `english_literal`.
+2. **Keyword classifier** (`classifier.py`): always run, as the fallback and
+   for comparison.
+3. **Understanding step** (`services/understand.py`): Sarvam's chat model
+   (`SARVAM_CHAT_MODEL`, default `sarvam-105b`, temperature 0, JSON output)
+   reads the original transcript and returns `english_meaning` (1–2 sentences
+   with correct pronouns), the `reason`, the `key_phrase` that carries it, and
+   `likely_misheard` words. English replies go through it too (it handles
+   rambling answers). The prompt (in `understand.py`) defines each reason,
+   gives five short examples in English, Telugu and Hindi, tells the model not
+   to invent details (an unclear health word stays "a health problem"), to
+   list only misheard words it is fairly sure of, and to write the meaning in
+   the third person ("The parent says their son…"), since the parent is
+   speaking to the college about their child. If the reply is not valid JSON,
+   has an unknown reason, or the call fails or times out (20 s), the keyword
+   result is used.
+4. **Final decision** (`decide_reason()` in `pipeline.py`):
+
+   | Situation | Final reason | Review |
+   |---|---|---|
+   | No model answer | keyword reason | as the keywords say |
+   | Model confidence below 0.6 (`UNDERSTANDING_MIN_CONFIDENCE`) | keyword reason (OTHER if none); the model is ignored | yes, `call_status=CHECK_ANSWER` |
+   | Keywords and model agree | that reason | only if OTHER / PARENT_UNAWARE |
+   | Either says PARENT_UNAWARE | PARENT_UNAWARE | yes |
+   | Keywords found nothing, model confidence ≥ 0.7 (`UNDERSTANDING_OVERRIDE_CONFIDENCE`) | model reason | no |
+   | Any other disagreement | model reason | yes, `call_status=CHECK_ANSWER` |
+
+   The sheet stores the final reason in `reason`, plus `keyword_reason`,
+   `llm_reason`, `decision_rule` and `reason_source` (`both`, `llm` or
+   `keywords`).
+
+**PARENT_UNAWARE**: the parent did not know about the absence or does not
+know where the child is. It is always `needs_review=TRUE` and has its own
+orange colour on the dashboard. In the keyword fallback, specific phrases
+("don't know where he is", "thought he went to college", "ఎక్కడ
+తిరుగుతున్నాడో", "कहाँ गया पता नहीं") win over every other reason; general
+ones ("I don't know", "తెలీదు", "पता नहीं") count only when no SICK, TRAVEL or
+FUNCTION keyword is present, so "He has fever, I don't know when he'll be
+back" stays SICK (lists: `UNAWARE_SPECIFIC` / `UNAWARE_GENERIC` in `keywords.py`).
+Model answers with confidence below `UNDERSTANDING_MIN_CONFIDENCE` (0.6) are
+also marked for review.
+
+On the dashboard the **English** column shows `english_meaning`; hover over
+it, or open "literal", to see the word-for-word translation. Set
+`UNDERSTANDING_ENABLED=false` to use only translation + keywords.
+
+**Cost** (Sarvam price list, December 2026): the chat model costs ₹10 per
+1M input tokens and ₹25 per 1M output tokens. One reply uses roughly
+1,200–1,600 input tokens (the prompt with its examples is most of it) and
+150 output tokens, i.e. about **₹0.015–0.02 per call**. The
+literal translation costs ₹2 per 1,000 characters, about ₹0.40–0.80 for a
+long Telugu reply, so translation is the larger cost. English replies are not
+translated.
+
 ### Answers that need checking
 
 A network announcement can be transcribed as a couple of words (for example
@@ -126,6 +189,7 @@ announcement you hear on test calls.
 | `services/sheet_writer.py` | Retries sheet writes; queues rows in `data/pending_rows.jsonl` |
 | `services/store.py` | SQLite call status (`data/app.db`) |
 | `services/sarvam.py` | Sarvam speech-to-text and translation |
+| `services/understand.py` | Understanding step: Sarvam chat model returns meaning + reason as JSON |
 | `services/caller.py` | `place_call()` through the Twilio REST API |
 | `services/recordings.py` | Downloads Twilio recordings (only with `RECORDING_ENABLED`) |
 | `services/audio.py` | ffmpeg conversion and phone-line simulation |
@@ -168,6 +232,11 @@ announcement you hear on test calls.
 | `ENABLE_API_DOCS` | `true` to show `/docs` and `/redoc` (default off) |
 | `FOLLOW_UP_ENABLED` | `true` (default): ask "Anything else?" after the first answer |
 | `SPEECH_TIMEOUT_SECONDS` | Seconds of silence that end an answer (default 4) |
+| `UNDERSTANDING_ENABLED` | `true` (default): run the understanding step (Sarvam chat model) |
+| `SARVAM_CHAT_MODEL` | Chat model for the understanding step (default `sarvam-105b`) |
+| `UNDERSTANDING_MIN_CONFIDENCE` | Model answers less sure than this are ignored: keyword reason + `CHECK_ANSWER` (default 0.6) |
+| `UNDERSTANDING_OVERRIDE_CONFIDENCE` | When keywords find nothing, the model's reason is used from this confidence (default 0.7) |
+| `SARVAM_TRANSLATE_MODE` | Literal translation mode (default `modern-colloquial`) |
 | `CHECK_ANSWER_MIN_WORDS`, `CHECK_ANSWER_MIN_CONFIDENCE` | Shorter or less certain answers are marked `CHECK_ANSWER` (defaults 3 and 0.5) |
 | `RECORDING_ENABLED` | `true`: language `auto` records the reply (paid Twilio only; default off) |
 | `ENABLE_LEGACY_ROUTES` | `true` to enable `/twiml`, `/recording`, `/twiml-realtime`, ... |
@@ -309,5 +378,7 @@ python scripts/sarvam_smoke_test.py
 ## Research experiments
 
 See [docs/EXPERIMENT_GUIDE.md](docs/EXPERIMENT_GUIDE.md) for recording
-consent, the `labels.csv` format, `scripts/benchmark.py` and
-`scripts/summarize_live.py`.
+consent, the `labels.csv` format, `scripts/benchmark.py`,
+`scripts/summarize_live.py` and `scripts/reprocess_rows.py` (re-runs the
+understanding step on an existing worksheet and writes a CSV; dry run by
+default, asks before spending credits).

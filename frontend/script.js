@@ -317,7 +317,7 @@ async function loadSheetData(title, listItemElement) {
             addCell(tr, row.call_status || "—");
             // Old sheets only have "transcript"
             addCell(tr, row.original_transcript || row.transcript || "—", "small", "multilingual");
-            addCell(tr, row.english_text || (row.language === "en" ? row.transcript : "") || "—", "small");
+            addEnglishCell(tr, row);
             tbody.appendChild(tr);
         });
         table.classList.remove("hidden");
@@ -346,9 +346,39 @@ function addReasonCell(tr, reason) {
     tr.appendChild(td);
 }
 
+// "English" shows what the parent meant; the word-for-word translation is
+// shown on hover and under "literal" when it differs
+function addEnglishCell(tr, row) {
+    const meaning = row.english_meaning || row.english_text || (row.language === "en" ? row.transcript : "") || "—";
+    const literal = row.english_literal || "";
+    const td = document.createElement("td");
+    const text = document.createElement("small");
+    text.textContent = meaning;
+    td.appendChild(text);
+    if (literal && literal !== meaning) {
+        td.title = `Literal translation: ${literal}`;
+        const details = document.createElement("details");
+        details.className = "literal";
+        const summary = document.createElement("summary");
+        summary.textContent = "literal";
+        const body = document.createElement("small");
+        body.textContent = literal;
+        details.append(summary, body);
+        td.appendChild(details);
+    }
+    if (row.likely_misheard) {
+        const misheard = document.createElement("div");
+        misheard.className = "muted";
+        misheard.textContent = `Misheard: ${row.likely_misheard}`;
+        td.appendChild(misheard);
+    }
+    tr.appendChild(td);
+}
+
 function getColorForReason(reason) {
     if (!reason) return "status-text pending";
     const r = reason.toString().toUpperCase();
+    if (r.includes("PARENT_UNAWARE")) return "status-text unaware";
     if (r.includes("SICK")) return "status-text sick";
     if (r.includes("TRAVEL")) return "status-text travel";
     if (r.includes("FUNCTION")) return "status-text fn";

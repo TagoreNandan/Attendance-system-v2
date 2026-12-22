@@ -28,6 +28,9 @@ os.environ.update({
     # Most tests send one answer per call; tests/test_follow_up.py turns the
     # follow-up question on (it is on by default in the app)
     "FOLLOW_UP_ENABLED": "false",
+    # The understanding step calls Sarvam's chat API; tests that need it turn
+    # it on and mock services.understand (it is on by default in the app)
+    "UNDERSTANDING_ENABLED": "false",
 })
 
 

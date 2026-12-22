@@ -12,6 +12,48 @@ ABSENCE_REASONS = ("SICK", "TRAVEL", "FUNCTION")
 # Replies about the call itself, in priority order (first wins)
 CONTACT_REASONS = ("NOT_INTERESTED", "CALLBACK", "BUSY")
 
+# The parent did not know about the absence (or where the child is). This is
+# the most important case for the college, so it wins over every other reason
+# and always needs review.
+UNAWARE_REASON = "PARENT_UNAWARE"
+
+# Every reason the system can give (the understanding step uses the same list)
+ALL_REASONS = ABSENCE_REASONS + CONTACT_REASONS + (UNAWARE_REASON, "OTHER")
+
+# Phrases that clearly say the parent did not know: these always win.
+UNAWARE_SPECIFIC = [
+    # English
+    "don't know where", "do not know where", "dont know where", "no idea where",
+    "thought he went to college", "thought she went to college",
+    "thought he was in college", "thought she was in college",
+    "didn't know he was absent", "didn't know she was absent", "did not know he was absent",
+    "did not know she was absent", "didn't know about the absence",
+    # Telugu (native script is matched as the start of a word, so endings are allowed)
+    "ఎక్కడ తిరుగుతున్నాడో", "ఎక్కడ తిరుగుతుందో", "ఎక్కడ ఉన్నాడో", "ఎక్కడ ఉందో",
+    "కాలేజీకి వెళ్ళాడు అనుకున్న", "కాలేజీకి వెళ్ళింది అనుకున్న", "కాలేజ్ కి వెళ్ళాడు అనుకున్న",
+    "ekkada tirugutunnado", "ekkada unnado",
+    # Hindi
+    "कहाँ गया पता नहीं", "कहां गया पता नहीं", "कहाँ है पता नहीं", "कहां है पता नहीं",
+    "कॉलेज गया था", "कॉलेज गई थी",
+    "kahan gaya pata nahi", "kahan hai pata nahi", "college gaya tha", "college gayi thi",
+]
+
+# General "I don't know" phrases: PARENT_UNAWARE only when no absence reason
+# (SICK / TRAVEL / FUNCTION) is mentioned, because "He has fever, I don't know
+# when he'll be back" is a SICK reply.
+UNAWARE_GENERIC = [
+    # English
+    "i don't know", "i do not know", "i dont know", "no idea",
+    "didn't know", "did not know", "not aware", "wasn't aware", "was not aware",
+    "went to college", "left for college", "gone to college", "goes to college",
+    # Telugu
+    "తెలీదు", "తెలియదు", "తెలియలేదు", "కాలేజీకి వెళ్ళాడు", "కాలేజీకి వెళ్ళింది",
+    "teliyadu", "teledu", "teliyaledu",
+    # Hindi
+    "पता नहीं", "मालूम नहीं", "कॉलेज गया", "कॉलेज गई",
+    "pata nahi", "pata nahin", "maloom nahi", "malum nahi", "college gaya", "college gayi",
+]
+
 ENGLISH_KEYWORDS = {
     "SICK": [
         ["fever", "feverish", "temperature"],

@@ -342,6 +342,8 @@ button {
 .travel { background: #eff6ff; color: #2563eb; }
 .fn { background: #fdf4ff; color: #c026d3; }
 .pending { background: #f3f4f6; color: var(--text-secondary); }
+/* The parent did not know about the absence: most important to follow up */
+.unaware { background: #fff7ed; color: #c2410c; border: 1px solid #fdba74; }
 
 .status-box {
     margin-top: 16px;
@@ -436,4 +438,10 @@ button {
     font-size: 0.8rem;
     padding: 6px 10px;
     margin-bottom: 10px;
+}
+
+details.literal summary {
+    cursor: pointer;
+    font-size: 0.75rem;
+    color: var(--text-secondary);
 }

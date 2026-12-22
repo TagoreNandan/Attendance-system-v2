@@ -34,6 +34,7 @@ LABEL_COLUMNS = ("file", "language", "reference_transcript", "expected_reason", 
 RESULT_COLUMNS = [
     "file", "speaker_id", "language", "condition", "engine", "reference_transcript",
     "hypothesis", "detected_language", "english_text", "expected_reason", "predicted_reason",
+    "reason_source", "keyword_reason", "llm_reason",
     "needs_review", "wer", "cer", "stt_ms", "translate_ms", "total_ms", "error",
 ]
 INDICCONFORMER_MODEL = "ai4bharat/indic-conformer-600m-multilingual"
@@ -137,6 +138,8 @@ class DryRun:
             patch("services.sarvam.speech_to_text", side_effect=self.fake_stt),
             patch("services.sarvam.translate_to_english", side_effect=lambda text, lang: text),
             patch("services.whisper_stt.transcribe", side_effect=self.fake_whisper),
+            # No chat model offline: the keyword classifier is used
+            patch("services.understand.understand", side_effect=RuntimeError("dry run")),
         ]
 
 
@@ -196,7 +199,8 @@ def main(argv=None):
 
     if not args.dry_run and not args.yes and ("sarvam" in engines or any(l["language"] != "en" for l in labels.values())):
         minutes = len(labels) * len(conditions) * 10 / 60  # rough: ~10 s per reply
-        answer = input(f"This uses Sarvam credits (about {minutes:.1f} minutes of audio plus translations). Continue? [y/N] ")
+        answer = input(f"This uses Sarvam credits (about {minutes:.1f} minutes of audio plus translations "
+                       f"and the understanding step). Continue? [y/N] ")
         if answer.strip().lower() != "y":
             raise SystemExit("Cancelled.")
 
@@ -250,6 +254,9 @@ def run_all(args, labels, engines, conditions, work_dir, dry):
                     "hypothesis": result["original_text"], "detected_language": result["language"],
                     "english_text": result["english_text"], "expected_reason": label["expected_reason"].upper(),
                     "predicted_reason": result["reason"], "needs_review": result["needs_review"],
+                    "reason_source": result.get("reason_source", ""),
+                    "keyword_reason": result.get("keyword_reason", ""),
+                    "llm_reason": result.get("llm_reason", ""),
                     "wer": "" if wer is None else round(wer, 4), "cer": "" if cer is None else round(cer, 4),
                     "stt_ms": latencies.get("stt", ""), "translate_ms": latencies.get("translate", ""),
                     "total_ms": latencies.get("total", ""), "error": result.get("error") or "",

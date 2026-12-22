@@ -7,13 +7,18 @@ Rules:
 - Each keyword group counts once per category.
 - BUSY / CALLBACK / NOT_INTERESTED are used only when no absence reason
   (SICK / TRAVEL / FUNCTION) was found.
+- PARENT_UNAWARE always needs review. Specific phrases ("don't know where he
+  is", "thought he went to college") win over everything; general ones
+  ("I don't know", "తెలీదు", "पता नहीं") count only when no absence reason
+  (SICK / TRAVEL / FUNCTION) is mentioned.
 - No match, or a tie between absence reasons -> OTHER, needs_review=True.
 - More than one absence reason found -> best one, but needs_review=True.
 """
 
 import re
 
-from keywords import ABSENCE_REASONS, CONTACT_REASONS, ENGLISH_KEYWORDS, INDIC_KEYWORDS, VOICEMAIL_PHRASES
+from keywords import (ABSENCE_REASONS, CONTACT_REASONS, ENGLISH_KEYWORDS, INDIC_KEYWORDS,
+                      UNAWARE_GENERIC, UNAWARE_REASON, UNAWARE_SPECIFIC, VOICEMAIL_PHRASES)
 
 # Telugu and Devanagari letters and vowel signs, so a keyword is not matched
 # in the middle of a word in those scripts
@@ -47,6 +52,8 @@ def _compile(keyword_table):
 _ENGLISH = _compile(ENGLISH_KEYWORDS)
 _INDIC = _compile(INDIC_KEYWORDS)
 _VOICEMAIL = [(phrase, _keyword_pattern(phrase)) for phrase in VOICEMAIL_PHRASES]
+_UNAWARE_SPECIFIC = _compile({UNAWARE_REASON: [UNAWARE_SPECIFIC]})
+_UNAWARE_GENERIC = _compile({UNAWARE_REASON: [UNAWARE_GENERIC]})
 
 
 def _normalise(text):
@@ -73,6 +80,11 @@ def classify(english_text, original_text=None):
     if original_text and original_text != english_text:
         texts.append(_normalise(original_text))
 
+    # A clear "I did not know" phrase (any language) wins over everything
+    _, unaware_words = _score(_UNAWARE_SPECIFIC, texts)
+    if unaware_words:
+        return UNAWARE_REASON, unaware_words, True
+
     scores, matched = _score(_ENGLISH, texts)
     if not scores:
         # Secondary signal: Telugu/Hindi words (native or romanised)
@@ -81,6 +93,10 @@ def classify(english_text, original_text=None):
     absence = {c: scores[c] for c in ABSENCE_REASONS if scores.get(c)}
 
     if not absence:
+        # A general "I don't know" counts only when no absence reason was given
+        _, unaware_words = _score(_UNAWARE_GENERIC, texts)
+        if unaware_words:
+            return UNAWARE_REASON, unaware_words, True
         for category in CONTACT_REASONS:
             if scores.get(category):
                 return category, matched, False

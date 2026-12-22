@@ -20,6 +20,11 @@ OLD_HEADERS = ["roll", "subject", "section", "department", "reason", "transcript
 WORKSHEET_HEADERS = OLD_HEADERS + [
     "time", "call_sid", "call_status", "language", "original_transcript",
     "english_text", "needs_review", "source", "confidence",
+    # Understanding step. english_text = english_meaning when available,
+    # otherwise the literal translation
+    "english_literal", "english_meaning", "reason_source", "key_phrase", "likely_misheard",
+    # How the final reason (the "reason" column) was chosen; see pipeline.decide_reason
+    "keyword_reason", "llm_reason", "decision_rule",
 ]
 
 ROSTER_REQUIRED = ["roll", "phone", "department", "section", "year"]

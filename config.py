@@ -51,6 +51,26 @@ def follow_up_enabled():
     return env_flag("FOLLOW_UP_ENABLED", default=True)
 
 
+def understanding_enabled():
+    """Ask Sarvam's chat model what the parent meant (falls back to keywords)."""
+    return env_flag("UNDERSTANDING_ENABLED", default=True)
+
+
+def understanding_min_confidence():
+    """Model answers less sure than this are ignored (keyword reason, CHECK_ANSWER)."""
+    return float(env("UNDERSTANDING_MIN_CONFIDENCE", "0.6"))
+
+
+def understanding_override_confidence():
+    """When keywords find nothing, the model's reason is used from this confidence."""
+    return float(env("UNDERSTANDING_OVERRIDE_CONFIDENCE", "0.7"))
+
+
+def translate_mode():
+    """Sarvam translate mode: formal, modern-colloquial, classic-colloquial or code-mixed."""
+    return env("SARVAM_TRANSLATE_MODE", "modern-colloquial")
+
+
 def check_answer_min_confidence():
     """Replies Twilio is less sure of than this are marked CHECK_ANSWER."""
     return float(env("CHECK_ANSWER_MIN_CONFIDENCE", "0.5"))

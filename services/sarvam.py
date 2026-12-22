@@ -115,7 +115,8 @@ def translate_to_english(text, source_language):
         "source_language_code": source,
         "target_language_code": "en-IN",
         "model": TRANSLATE_MODEL,
-        "mode": "formal",
+        # Parents speak colloquially; mayura:v1 supports colloquial modes
+        "mode": config.translate_mode(),
     }
     try:
         response = requests.post(

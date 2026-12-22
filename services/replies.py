@@ -10,6 +10,7 @@ from classifier import voicemail_phrase
 from pipeline import process_reply
 from services import experiment_log, recordings, sheets, store
 from services.sheet_writer import save_row
+from services.understand import misheard_text
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,14 @@ def record_reply(call, result, source, call_status="completed", confidence=None,
         "needs_review": "TRUE" if result["needs_review"] else "FALSE",
         "source": source,
         "confidence": "" if confidence is None else confidence,
+        "english_literal": result.get("english_literal", ""),
+        "english_meaning": result.get("english_meaning", ""),
+        "reason_source": result.get("reason_source", ""),
+        "key_phrase": result.get("key_phrase", ""),
+        "likely_misheard": misheard_text(result.get("likely_misheard")),
+        "keyword_reason": result.get("keyword_reason", ""),
+        "llm_reason": result.get("llm_reason", ""),
+        "decision_rule": result.get("decision_rule", ""),
     })
     outcome = save_row(sheet_name, row)
 
@@ -84,7 +93,7 @@ def answer_doubt(result, confidence, source):
 
 def save_processed_reply(call, result, source, confidence=None, audio_file=""):
     """Save a processed reply; voicemail and doubtful answers are marked."""
-    phrase = voicemail_phrase(result["original_text"], result["english_text"])
+    phrase = voicemail_phrase(result["original_text"], result.get("english_literal") or result["english_text"])
     if phrase:
         # e.g. "The number you are calling is switched off": keep the text so
         # a person can check it, but it is not the parent's reason
@@ -94,6 +103,8 @@ def save_processed_reply(call, result, source, confidence=None, audio_file=""):
                             audio_file=audio_file, store_status="Voicemail", log_experiment=False)
 
     doubt = answer_doubt(result, confidence, source)
+    if not doubt and result.get("check_answer"):
+        doubt = f"keywords said {result.get('keyword_reason')}, model said {result.get('llm_reason')}"
     if doubt:
         # Keep the detected reason, but a person must confirm it
         logger.info("Roll %s (%s): check answer (%s)", call["roll"], call["call_sid"], doubt)

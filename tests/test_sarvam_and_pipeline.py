@@ -97,7 +97,7 @@ class TestPipeline(unittest.TestCase):
         self.assertEqual(result["english_text"], "He has fever")
         self.assertEqual(result["engine"], "twilio")
         self.assertFalse(result["needs_review"])
-        self.assertEqual(set(result["latencies_ms"]), {"stt", "translate", "classify", "total"})
+        self.assertEqual(set(result["latencies_ms"]), {"stt", "translate", "classify", "understand", "total"})
 
     def test_telugu_text_is_translated(self):
         with patch("services.sarvam.translate_to_english", return_value="We went to our village") as translate:
