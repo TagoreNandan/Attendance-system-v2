@@ -1,425 +1,248 @@
-# Attendance Notification System
+# Attendance Call System
 
-When a student is absent, the faculty member pastes the roll numbers into a
-dashboard. The server phones each parent through Twilio, asks for the reason,
-and saves the spoken reply, what it means in English and a detected reason
-(SICK, TRAVEL, FUNCTION, BUSY, CALLBACK, NOT_INTERESTED, PARENT_UNAWARE, OTHER)
-to Google Sheets. Replies are understood with Sarvam AI (translation and a
-chat model), with a keyword classifier as fallback. Calls
-answered by voicemail are detected and saved as `VOICEMAIL`.
+Automated phone calls that tell parents their child was absent and record the reason, in English, Telugu or Hindi.
 
-## How it fits together
+Colleges often learn why a student was absent late, if at all, and following up by hand is slow. With this system a faculty member enters the absent roll numbers on a web dashboard. The server phones each parent through Twilio, asks for the reason in the parent's language, understands the spoken reply and saves a structured result to Google Sheets. Cases that need a person, such as a parent who did not know the child was absent, are flagged for review.
 
+## Features
+
+- **Multilingual calls.** Each student's roster entry sets the call language: English, Telugu or Hindi. The question is spoken in that language and Twilio transcribes the reply in it.
+- **Follow-up turn.** After the first answer the call asks "Anything else you would like to add?", so a long answer with pauses is not cut off. Both parts are joined into one result.
+- **Reason classification.** Every reply is classified into `SICK`, `TRAVEL`, `FUNCTION`, `BUSY`, `CALLBACK`, `NOT_INTERESTED`, `PARENT_UNAWARE` or `OTHER` by two methods:
+  - a keyword classifier with English, Telugu and Hindi word lists
+  - an LLM understanding step (Sarvam chat model), which returns the meaning in English, the reason and a confidence score
+
+  A fixed decision rule combines the two results, and falls back to the keywords when the model is unavailable or unsure.
+- **CHECK_ANSWER review.** Very short or low-confidence transcripts, and replies where the two classifiers disagree, are saved with `call_status=CHECK_ANSWER` and highlighted on the dashboard.
+- **Call outcomes.** Every call ends with exactly one row: a reply, `NO_SPEECH`, no-answer, busy, failed, `VOICEMAIL` (Twilio answering-machine detection plus network-announcement phrases) or `NO_STATUS` for calls that never report back.
+- **Secure webhooks.** Webhooks are accepted only with a secret URL path, a valid `X-Twilio-Signature`, or both. The secret is compared in constant time and masked in logs. Faculty log in with bcrypt-hashed passwords and signed session cookies.
+- **Reliable storage.** Google Sheets writes are retried. Rows that still fail are queued locally and written later. Call state is kept in SQLite so a restart loses nothing.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    F[Faculty dashboard] -- "POST /start-calls" --> API[FastAPI server]
+    API -- "read roster" --> MS[(Roster sheet)]
+    API -- "place call (REST)" --> TW[Twilio Voice]
+    TW <-- "phone call" --> P((Parent))
+    TW -- "webhooks: /twiml-gather, /gather-action, /call-status" --> API
+    API --> PL[Reply pipeline]
+    PL -- "translate te/hi to en" --> SV[Sarvam translate]
+    PL -- "understanding step" --> LLM[Sarvam chat model]
+    PL --> KW[Keyword classifier]
+    PL --> DR{Decision rule}
+    DR --> AS[(Attendance sheet)]
+    DR --> DB[(SQLite call status)]
+    F -- "poll /results" --> API
 ```
-dashboard (frontend/) ──► POST /start-calls ──► Twilio calls the parent
-                                                     │
-   Twilio ──► /twiml-gather     voicemail? hang up. Otherwise short English intro +
-                                question in en / te / hi
-   Twilio ──► /gather-action    parent's words, transcribed by Twilio in that language
-                                silence: ask once more, then save NO_SPEECH
-                                answer: "Anything else?" and listen once more (stage 2)
-   Twilio ──► /gather-action    second part (may be empty) joined to the first
-                                ──► reply "Thank you" + hang up at once
-                                                     │
-                          background task: pipeline.process_reply
-                          (Sarvam translate te/hi → English, classify) → Google Sheet + data/app.db
-   Twilio ──► /call-status      no-answer / busy / failed / canceled / hung up → NO_RESPONSE row
-```
 
-### Languages on a call
+### Call flow
 
-The roster's `language` column decides the flow:
+1. `/start-calls` checks each roll number against the roster and asks Twilio to call the parent. Every webhook URL carries the call details and, if enabled, the webhook secret.
+2. `/twiml-gather`: when the parent answers, the call plays a short intro and the question inside a speech `<Gather>`, so the parent can answer straight away. If a voicemail picks up, the server hangs up and records `VOICEMAIL`.
+3. `/gather-action` receives the transcript. If nothing was heard, the question is asked once more. After the first answer comes the follow-up question, and the second part is joined to the first.
+4. The server replies to Twilio at once. Translation, classification and the sheet write run as a background task.
+5. `/call-status` records calls that were not answered or where the parent hung up. A background job closes calls that never send a status.
 
-| Value | What the parent hears |
+## Tech stack
+
+| Area | Technology |
 |---|---|
-| `en` / `english` (or blank) | "Hello, this is HITAM college. Roll number 23 E 51 A 05 17 was absent today. Please tell us the reason."; Twilio recognises English with its default settings (see below) |
-| `te` / `telugu` | "Hello, this is HITAM college, about roll number 23 E 51 A 05 17." then the Telugu question; Twilio recognises `te-IN` |
-| `hi` / `hindi` | The same English intro, then the Hindi question; Twilio recognises `hi-IN` |
-| `auto` | Only with `RECORDING_ENABLED=true` (paid Twilio): the reply is recorded and Sarvam detects the language. Otherwise English. |
-
-Upper/lower case does not matter; any other value means English.
-
-Twilio does the speech-to-text in the chosen language, so Telugu and Hindi
-replies arrive as text in their own script. Sarvam translates only that text
-to English, which costs very little. If translation fails, the reply is
-classified with the Telugu/Hindi keyword lists and marked `needs_review`.
-
-The intro and question are spoken inside the `<Gather>`, so the parent can
-start answering while they play. The roll number is read in short groups
-(digits in pairs, letters on their own: `23 E 51 A 05 17`, see
-`roll_for_speech()` in `prompts.py`).
-
-**English recognition** is configurable for side-by-side tests, because
-English sounded worse with `language="en-IN"` than with Twilio's default:
-`EN_GATHER_LANGUAGE=default` (no `language` attribute, as in the first working
-version; the default) or `en-IN`, and `EN_SPEECH_MODEL` (empty = no
-`speechModel`, or a Twilio model name). The settings used on each call are
-saved in the experiment log (`gather_language`, `speech_model`), so results
-can be compared with `scripts/summarize_live.py`.
-
-An answer ends after 4 seconds of silence (`SPEECH_TIMEOUT_SECONDS`, so short
-thinking pauses are allowed); Twilio itself stops listening after 60 seconds
-of speech. If nothing is heard within 6 seconds the question is asked once more.
-
-**Follow-up question.** Parents often pause in the middle of a longer answer.
-So after the first answer the call asks "Anything else you would like to
-add?" (ఇంకా ఏమైనా చెప్పాలా? / क्या आप कुछ और बताना चाहेंगे?) and listens once
-more with the same settings. The two parts are joined, translated and
-classified once, and **one** row is written. If the parent says nothing more,
-the first part is saved; if they hang up during the follow-up, the first part
-is saved when the call ends. The first part is kept in `data/app.db`, so it
-survives a server restart. Set `FOLLOW_UP_ENABLED=false` to close the call
-straight after the first answer.
-
-The wording and voices are in `prompts.py`; the speech-recognition model for
-each language is in `recognition.py`. Telugu uses
-Twilio's default model (`googlev2_long` made the Telugu call fail). If the
-Telugu voice ever fails, set `SPEAK_TELUGU_LINES_IN_ENGLISH = True` in
-`prompts.py`: the questions are then spoken in English while Twilio still
-listens for Telugu.
-
-### Understanding the answer
-
-Twilio's transcript of a natural reply can contain misheard English words
-(in a Telugu reply "classes" became "క్వాలిటీస్", "attendance" became
-"అపెండెన్స్మెంట్") and slang ("బంక కొట్టొద్దు" = "don't bunk class"), and a
-word-for-word translation of it can be poor. So every reply goes through:
-
-1. **Literal translation** (Telugu/Hindi only): Sarvam translate, in
-   `modern-colloquial` mode (`SARVAM_TRANSLATE_MODE`), saved as `english_literal`.
-2. **Keyword classifier** (`classifier.py`): always run, as the fallback and
-   for comparison.
-3. **Understanding step** (`services/understand.py`): Sarvam's chat model
-   (`SARVAM_CHAT_MODEL`, default `sarvam-105b`, temperature 0, JSON output)
-   reads the original transcript and returns `english_meaning` (1–2 sentences
-   with correct pronouns), the `reason`, the `key_phrase` that carries it, and
-   `likely_misheard` words. English replies go through it too (it handles
-   rambling answers). The prompt (in `understand.py`) defines each reason,
-   gives five short examples in English, Telugu and Hindi, tells the model not
-   to invent details (an unclear health word stays "a health problem"), to
-   list only misheard words it is fairly sure of, and to write the meaning in
-   the third person ("The parent says their son…"), since the parent is
-   speaking to the college about their child. If the reply is not valid JSON,
-   has an unknown reason, or the call fails or times out (20 s), the keyword
-   result is used.
-4. **Final decision** (`decide_reason()` in `pipeline.py`):
-
-   | Situation | Final reason | Review |
-   |---|---|---|
-   | No model answer | keyword reason | as the keywords say |
-   | Model confidence below 0.6 (`UNDERSTANDING_MIN_CONFIDENCE`) | keyword reason (OTHER if none); the model is ignored | yes, `call_status=CHECK_ANSWER` |
-   | Keywords and model agree | that reason | only if OTHER / PARENT_UNAWARE |
-   | Either says PARENT_UNAWARE | PARENT_UNAWARE | yes |
-   | Keywords found nothing, model confidence ≥ 0.7 (`UNDERSTANDING_OVERRIDE_CONFIDENCE`) | model reason | no |
-   | Any other disagreement | model reason | yes, `call_status=CHECK_ANSWER` |
-
-   The sheet stores the final reason in `reason`, plus `keyword_reason`,
-   `llm_reason`, `decision_rule` and `reason_source` (`both`, `llm` or
-   `keywords`).
-
-**PARENT_UNAWARE**: the parent did not know about the absence or does not
-know where the child is. It is always `needs_review=TRUE` and has its own
-orange colour on the dashboard. In the keyword fallback, specific phrases
-("don't know where he is", "thought he went to college", "ఎక్కడ
-తిరుగుతున్నాడో", "कहाँ गया पता नहीं") win over every other reason; general
-ones ("I don't know", "తెలీదు", "पता नहीं") count only when no SICK, TRAVEL or
-FUNCTION keyword is present, so "He has fever, I don't know when he'll be
-back" stays SICK (lists: `UNAWARE_SPECIFIC` / `UNAWARE_GENERIC` in `keywords.py`).
-Model answers with confidence below `UNDERSTANDING_MIN_CONFIDENCE` (0.6) are
-also marked for review.
-
-On the dashboard the **English** column shows `english_meaning`; hover over
-it, or open "literal", to see the word-for-word translation and any words
-that were probably misheard (at most 3; numbers, units such as Celsius,
-dates and names are never "corrected"). Set
-`UNDERSTANDING_ENABLED=false` to use only translation + keywords.
-
-**Cost** (Sarvam price list, December 2026): the chat model costs ₹10 per
-1M input tokens and ₹25 per 1M output tokens. One reply uses roughly
-1,200–1,600 input tokens (the prompt with its examples is most of it) and
-150 output tokens, i.e. about **₹0.015–0.02 per call**. The
-literal translation costs ₹2 per 1,000 characters, about ₹0.40–0.80 for a
-long Telugu reply, so translation is the larger cost. English replies are not
-translated.
-
-### Answers that need checking
-
-A network announcement can be transcribed as a couple of words (for example
-"hai na"). An answer with fewer than `CHECK_ANSWER_MIN_WORDS` words (default 3)
-or a Twilio confidence below `CHECK_ANSWER_MIN_CONFIDENCE` (default 0.5) is
-saved with `call_status=CHECK_ANSWER` and `needs_review=TRUE`; the detected
-reason is kept. These rows are highlighted in red on the dashboard (rows that
-only need review are yellow).
-
-### Twilio trial accounts
-
-Trial accounts refuse some call parameters ("trial accounts have limited
-parameter access"). With `TWILIO_TRIAL_MODE=true` (the default) calls are
-created with only `To`, `From`, `Url` and `StatusCallback`. If Twilio still
-refuses, the call is retried once with only `To`, `From` and `Url`, and that
-smaller set is used until the server restarts. The server log says once which
-set worked ("Twilio accepted calls with parameters: ...").
-
-On a paid account set `TWILIO_TRIAL_MODE=false` to also send a 30-second ring
-timeout and answering machine detection (below).
-
-A call that is still "Calling" after 3 minutes, with no reply and no status
-callback (for example because the trial set had to drop `StatusCallback`),
-is closed as `call_status=NO_STATUS`, `reason=NO_RESPONSE`, and shows as
-"No response" in the status table.
-
-### Voicemail
-
-With `TWILIO_TRIAL_MODE=false`, calls use Twilio's answering machine detection
-(`MachineDetection=Enable`). If Twilio reports a machine or fax, the server
-hangs up at once and saves a row with `call_status=VOICEMAIL`,
-`reason=NO_RESPONSE` and no transcript. Detection can take a few seconds
-after the phone is picked up (at most 10, `MACHINE_DETECTION_TIMEOUT_SECONDS`
-in `services/caller.py`); if Twilio is unsure, the call continues normally.
-
-In trial mode (and as a second safety net on paid accounts), a transcript
-containing a typical network announcement or voicemail phrase is also saved
-as `VOICEMAIL` with `needs_review=TRUE`, keeping the text so it can be
-checked. `VOICEMAIL_PHRASES` in `keywords.py` lists them in English
-("switched off", "not reachable", "busy on another call", ...), Hindi
-("जिस नंबर", "उत्तर नहीं दे रहे", "jis number", ...) and Telugu
-("స్విచ్ ఆఫ్", "అందుబాటులో లేరు", "andubatulo leru", ...); add any
-announcement you hear on test calls.
-
-| File | What it does |
-|---|---|
-| `main.py` | App setup, login, `/start-calls`, `/results`, worksheet API |
-| `call_routes.py` | Twilio webhooks: question, language menu, reply, recording, call status |
-| `prompts.py` | Everything the caller hears (wording per language and voices) |
-| `legacy_routes.py` | Older record + Whisper / real-time flows (off by default) |
-| `pipeline.py` | `process_reply()`: speech-to-text → translation → classification |
-| `classifier.py`, `keywords.py` | Keyword-based reason detection (English + Telugu/Hindi) |
-| `security.py` | Login check and Twilio signature check |
-| `services/sheets.py` | Roster and daily worksheets |
-| `services/sheet_writer.py` | Retries sheet writes; queues rows in `data/pending_rows.jsonl` |
-| `services/store.py` | SQLite call status (`data/app.db`) |
-| `services/sarvam.py` | Sarvam speech-to-text and translation |
-| `services/understand.py` | Understanding step: Sarvam chat model returns meaning + reason as JSON |
-| `services/caller.py` | `place_call()` through the Twilio REST API |
-| `services/recordings.py` | Downloads Twilio recordings (only with `RECORDING_ENABLED`) |
-| `services/audio.py` | ffmpeg conversion and phone-line simulation |
-| `services/experiment_log.py` | `data/experiments/results.jsonl` for the research paper |
-| `scripts/` | Faculty accounts, Sarvam check, benchmark, live summary |
+| Backend | Python 3.11, FastAPI, Uvicorn |
+| Telephony | Twilio Programmable Voice (TwiML `<Gather>` speech recognition) |
+| Language AI | Sarvam AI: translation (`mayura:v1`), chat model (`sarvam-105b`), speech-to-text (`saaras:v4`, recording mode only) |
+| Storage | Google Sheets (gspread), SQLite |
+| Frontend | HTML, CSS, vanilla JavaScript |
+| Quality | pytest, ruff, black, GitHub Actions |
 
 ## Setup
 
-1. Python 3.9+ and a virtual environment:
-   ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   pip install -r requirements-dev.txt      # or requirements.txt without test tools
-   ```
-2. ffmpeg (needed for the benchmark script):
-   ```bash
-   brew install ffmpeg
-   ```
-3. Copy `.env.example` to `.env` and fill it in (see the table below).
-4. Put the Google service-account key file in the project folder (default
-   name `credentials.json`) and **share both spreadsheets with the service
-   account's e-mail address**.
-5. Add at least one faculty login (next section).
+### 1. Install
 
-### .env variables
+Requires Python 3.11 or newer.
 
-| Name | Meaning |
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt          # add requirements-dev.txt for tests and linting
+```
+
+The benchmark script in `scripts/` also needs `ffmpeg` (`brew install ffmpeg` on macOS).
+
+### 2. Configure `.env`
+
+Copy `.env.example` to `.env` and fill it in. `.env.example` documents the defaults.
+
+| Variable | Purpose |
 |---|---|
-| `TWILIO_SID`, `TWILIO_TOKEN`, `TWILIO_FROM` | Twilio account SID, auth token and your Twilio phone number |
-| `TWILIO_TRIAL_MODE` | `true` (default) for a trial account: only basic call parameters; `false` on a paid account |
-| `BASE_URL` | Public https address of this server (the ngrok URL), no trailing `/` |
-| `GOOGLE_CREDENTIALS_FILE` | Service-account key file, default `credentials.json` |
-| `MASTER_SHEET_ID` | ID of the roster spreadsheet (from its URL) |
-| `ATTENDANCE_SHEET_ID` | ID of the spreadsheet that receives the daily worksheets |
-| `ATTENDANCE_SHEET_TITLE` | Optional; only used to warn if the ID opens a different spreadsheet |
-| `SARVAM_API_KEY` | Sarvam AI key (Telugu/Hindi speech-to-text and translation) |
-| `SECRET_KEY` | Random string that signs the login cookie |
-| `VALIDATE_TWILIO_SIGNATURE` | `false` turns all webhook checks off (default `true`) |
-| `WEBHOOK_PROTECTION` | `both` (default), `secret_url`, `signature` or `off`, see "Protecting the webhooks" |
-| `WEBHOOK_SECRET` | Long random string used in webhook URLs (`/hooks/<secret>/...`) |
-| `SESSION_HTTPS_ONLY` | `true` to send the login cookie over https only |
-| `ENABLE_API_DOCS` | `true` to show `/docs` and `/redoc` (default off) |
-| `FOLLOW_UP_ENABLED` | `true` (default): ask "Anything else?" after the first answer |
-| `SPEECH_TIMEOUT_SECONDS` | Seconds of silence that end an answer (default 4) |
-| `EN_GATHER_LANGUAGE` | English `<Gather>` language: `default` (no attribute, Twilio's en-US; the first working set-up) or e.g. `en-IN` |
-| `EN_SPEECH_MODEL` | English `speechModel`: empty (none) or a Twilio model name |
-| `UNDERSTANDING_ENABLED` | `true` (default): run the understanding step (Sarvam chat model) |
-| `SARVAM_CHAT_MODEL` | Chat model for the understanding step (default `sarvam-105b`) |
-| `UNDERSTANDING_MIN_CONFIDENCE` | Model answers less sure than this are ignored: keyword reason + `CHECK_ANSWER` (default 0.6) |
-| `UNDERSTANDING_OVERRIDE_CONFIDENCE` | When keywords find nothing, the model's reason is used from this confidence (default 0.7) |
-| `SARVAM_TRANSLATE_MODE` | Literal translation mode (default `modern-colloquial`) |
-| `CHECK_ANSWER_MIN_WORDS`, `CHECK_ANSWER_MIN_CONFIDENCE` | Shorter or less certain answers are marked `CHECK_ANSWER` (defaults 3 and 0.5) |
-| `RECORDING_ENABLED` | `true`: language `auto` records the reply (paid Twilio only; default off) |
-| `ENABLE_LEGACY_ROUTES` | `true` to enable `/twiml`, `/recording`, `/twiml-realtime`, ... |
-| `DATA_DIR` | Where local data is kept, default `data/` (gitignored) |
+| `TWILIO_SID`, `TWILIO_TOKEN`, `TWILIO_FROM` | Twilio account SID, auth token and calling number |
+| `TWILIO_TRIAL_MODE` | `true` for a trial account (basic call parameters only) |
+| `BASE_URL` | Public https URL of the server (the ngrok address), no trailing `/` |
+| `GOOGLE_CREDENTIALS_FILE` | Google service-account key file |
+| `MASTER_SHEET_ID` | Spreadsheet ID of the student roster |
+| `ATTENDANCE_SHEET_ID` | Spreadsheet ID that receives the daily result worksheets |
+| `ATTENDANCE_SHEET_TITLE` | Optional; warns if the ID opens a different spreadsheet |
+| `SARVAM_API_KEY` | Sarvam AI API key |
+| `UNDERSTANDING_ENABLED` | Turns the LLM understanding step on or off |
+| `SARVAM_CHAT_MODEL` | Chat model used by the understanding step |
+| `UNDERSTANDING_MIN_CONFIDENCE` | Model answers below this confidence are ignored |
+| `UNDERSTANDING_OVERRIDE_CONFIDENCE` | Confidence at which the model may fill in when keywords find nothing |
+| `SARVAM_TRANSLATE_MODE` | Translation style for Telugu and Hindi replies |
+| `SECRET_KEY` | Signs the login session cookie |
+| `VALIDATE_TWILIO_SIGNATURE` | `false` turns every webhook check off (development only) |
+| `WEBHOOK_PROTECTION` | `both`, `secret_url`, `signature` or `off` |
+| `WEBHOOK_SECRET` | Random string used in webhook URLs (`/hooks/<secret>/...`) |
+| `SESSION_HTTPS_ONLY` | Send the session cookie over https only |
+| `ENABLE_API_DOCS` | Expose `/docs` and `/redoc` |
+| `RECORDING_ENABLED` | Allow the `auto` language (records the reply; paid Twilio accounts only) |
+| `FOLLOW_UP_ENABLED` | Ask the follow-up question after the first answer |
+| `SPEECH_TIMEOUT_SECONDS` | Seconds of silence that end an answer |
+| `EN_GATHER_LANGUAGE`, `EN_SPEECH_MODEL` | English speech-recognition settings |
+| `CHECK_ANSWER_MIN_WORDS`, `CHECK_ANSWER_MIN_CONFIDENCE` | Thresholds for `CHECK_ANSWER` |
+| `DATA_DIR` | Folder for the local database, queued rows and experiment logs |
 
-Make a `SECRET_KEY` with:
+Generate `SECRET_KEY` and `WEBHOOK_SECRET` with:
+
 ```bash
 python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-### Roster sheet
+### 3. Google Sheets
 
-The first worksheet of the roster spreadsheet needs these headers in row 1:
+Create a Google Cloud service account and save its key as `credentials.json` in the project root. Then share both spreadsheets with the service account's e-mail address.
 
-`roll, student_name, phone, department, section, year, language`
+The first worksheet of the roster spreadsheet needs this header row. `student_name` and `language` are optional.
 
-- `phone`: with country code, e.g. `919876543210`
-- `year`: `1`–`4`; `section`: `A`–`D`; `department`: e.g. `CSE`
-- `language`: `en`, `te` or `hi` (or `English`, `Telugu`, `Hindi`); blank or
-  anything else means `en`. `auto` only with `RECORDING_ENABLED=true`.
-- `student_name` and `language` are optional
+| roll | student_name | phone | department | section | year | language |
+|---|---|---|---|---|---|---|
+| 00E00A0501 | Student One | 910000000001 | CSE | A | 3 | en |
+| 00E00A0502 | Student Two | 910000000002 | CSE | A | 3 | te |
+| 00E00A0503 | Student Three | 910000000003 | CSE | A | 3 | hi |
 
-Each day's replies go to a worksheet named `YYYY-MM-DD_DEPT_SUBJECT_SECTION`
-with the columns `roll, subject, section, department, reason, transcript, time,
-call_sid, call_status, language, original_transcript, english_text,
-needs_review, source, confidence`. Worksheets created before this version get
-the extra column names added automatically.
+- `phone`: international format without `+`
+- `language`: `en`, `te`, `hi` (or `English`, `Telugu`, `Hindi`); blank means English
 
-## Adding faculty
+Results go to worksheets named `YYYY-MM-DD_DEPT_SUBJECT_SECTION` in the attendance spreadsheet, which are created automatically.
+
+### 4. Faculty accounts
 
 ```bash
 python scripts/add_faculty.py
 ```
-It asks for e-mail, name, subject and password, and stores only a bcrypt hash
-in `faculty_accounts.json` (gitignored). The subject decides which subject the
-faculty member's calls are saved under.
 
-## Running on port 8001 with ngrok
+The script asks for an e-mail, name, subject and password, and stores only a bcrypt hash in `faculty_accounts.json`, which is gitignored. See `faculty_accounts.example.json` for the format. Calls are saved under the logged-in faculty member's subject.
 
-1. Start the server:
-   ```bash
-   source .venv/bin/activate
-   uvicorn main:app --port 8001
-   ```
-2. In a second terminal, start the tunnel:
-   ```bash
-   ngrok http 8001
-   ```
-3. Copy the `https://....ngrok-free.dev` address from the `Forwarding` line
-   into `BASE_URL` in `.env` (no trailing `/`), then stop uvicorn (Ctrl+C)
-   and start it again.
-4. Check the line uvicorn prints when it starts:
-   ```
-   Attendance server ready | build: 2026-12-22 21:05 | languages: en, te, hi | recording: off | signature check: on | twilio: trial mode | webhooks: both
-   ```
-   `build` is when the newest `.py` file was saved. If you do not see this
-   line, or the time is older than your last change, an old server is still
-   running: stop every uvicorn (Ctrl+C, or `lsof -i :8001` and kill that
-   process) and start it again. Also reload the dashboard page.
-5. Open `http://localhost:4040` (ngrok's inspector) in a browser: every
-   request Twilio sends shows up there, which helps when something goes wrong.
-
-The free ngrok address changes each time ngrok restarts, so update `BASE_URL`
-each time. If it does not match, Twilio's requests are rejected (403, because
-the signature is computed for the URL Twilio called) and the parent hears
-Twilio's "application error" message.
-
-### Protecting the webhooks
-
-Anyone who knows the ngrok address could post fake replies, so every Twilio
-webhook is checked (`WEBHOOK_PROTECTION`, default `both`):
-
-| Mode | A webhook is accepted when |
-|---|---|
-| `both` | the URL contains the secret **and** Twilio's `X-Twilio-Signature` is valid (on a trial account, `TWILIO_TRIAL_MODE=true`, a missing signature header is allowed) |
-| `secret_url` | the URL contains the secret (a signature, if Twilio sends one, must be valid) |
-| `signature` | the signature is valid (plain URLs, no secret) |
-| `off` | always (also when `VALIDATE_TWILIO_SIGNATURE=false`) |
-
-With `both` and `secret_url`, every URL given to Twilio looks like
-`https://<ngrok>/hooks/<WEBHOOK_SECRET>/twiml-gather?...`, and the plain paths
-(`/twiml-gather`, ...) are refused. The secret is compared in constant time
-and never written to the log (`/hooks/***/...`). Make a secret with:
+### 5. Run with ngrok
 
 ```bash
-python -c "import secrets; print(secrets.token_urlsafe(32))"
+uvicorn app.main:app --port 8001
 ```
 
-and put it in `.env` as `WEBHOOK_SECRET=...`. The startup line shows the mode
-(`| webhooks: both`), or `(WEBHOOK_SECRET missing!)` if it is not set; calls
-are not placed until it is.
+In a second terminal:
 
-If a webhook is rejected, the server log shows a line like
-`Rejected webhook POST /hooks/***/twiml-gather: signature does not match (query string: yes; ...)`,
-or `no X-Twilio-Signature header (headers received: ...)`, `TWILIO_TOKEN not set`,
-`wrong webhook secret`.
-The most common cause is a `BASE_URL` that differs from the current ngrok
-address (also `http` vs `https`, or a trailing `/`). The part after `;` says
-whether a different spelling of spaces (`+` or `%20`) in the URL would have
-matched, which would point at something rewriting the URL on the way.
+```bash
+ngrok http 8001
+```
 
-Calls are only placed from the dashboard; nothing needs to be configured on
-the Twilio phone number itself, because each call tells Twilio which URLs to
-use.
+Put the `https://` forwarding address into `BASE_URL` in `.env` and restart uvicorn. The server logs a startup line with the active settings:
 
-Open the dashboard at `http://localhost:8001` (or the ngrok URL), log in, pick
-the date, class, department and section, paste roll numbers and press
-**Initiate Calls**. While the calls run, a status table under the form
-updates every 3 seconds; it disappears when all calls have finished (or after
-10 minutes) and a summary is shown. The subject always comes from the logged-in
-account. Rows that need a manual check are highlighted in the transcripts view.
+```
+Attendance server ready | build: ... | languages: en, te, hi | recording: off | signature check: on | twilio: trial mode | webhooks: both
+```
 
-If Google Sheets was unreachable, rows are kept in `data/pending_rows.jsonl`;
-they are retried on the next start. While rows are waiting, a
-**Retry unsaved rows** button appears above the worksheet list.
+Open `http://localhost:8001`, log in, choose the class, enter roll numbers and start the calls. A status table updates while the calls run.
 
-## Manual test checklist (live calls)
+Docker alternative:
 
-On a Twilio **trial** account, calls only go to numbers verified under
-*Phone Numbers → Verified Caller IDs*, and every call starts with Twilio's
-trial message ("press any key"); press a key to continue.
+```bash
+docker build -t attendance-calls .
+docker run --env-file .env -p 8001:8001 \
+  -v "$PWD/credentials.json:/app/credentials.json:ro" \
+  -v "$PWD/faculty_accounts.json:/app/faculty_accounts.json:ro" \
+  -v "$PWD/data:/app/data" \
+  attendance-calls
+```
 
-Set up once:
-
-1. Add test students to the roster, all with your verified phone number,
-   one per case: `language` = `en`, `te`, `hi`, and three more `en` rows for
-   the unanswered, voicemail and silent tests. Use the same department,
-   section and year for all of them.
-2. Start uvicorn and ngrok, update `BASE_URL`, and check the
-   "Attendance server ready" line shows the current build time.
-3. Log in to the dashboard, choose that department, section and year.
-
-Then place **one call at a time** (paste one roll number, press
-**Initiate Calls**) and check the live status table and the worksheet
-`YYYY-MM-DD_DEPT_SUBJECT_SECTION` after each:
-
-| # | Roll with language | What to do on the phone | Expected result |
-|---|---|---|---|
-| 1 | `en` | Say "He has fever since yesterday", then at "Anything else?" stay silent | Short intro with the roll number in groups; row: reason SICK, language en, call_status completed |
-| 2 | `te` | Say "మా అబ్బాయికి", pause 2 s, "జ్వరం వచ్చింది"; at the follow-up add "రేపు వస్తాడు" | Not cut off during the pause; one row whose original text has all three parts, English text filled in, reason SICK |
-| 3 | `hi` | Say "घर में शादी है" | Hindi question and closing; row: original in Devanagari, reason FUNCTION |
-| 4 | `en` | Decline the call | Status "Busy" or "No answer"; row with that call_status, reason NO_RESPONSE |
-| 5 | `en` | Switch the phone off (or let it go to voicemail) | Status "Voicemail": in trial mode from the greeting's words (row keeps the greeting text, needs_review TRUE); on a paid account from Twilio's detection (no transcript). If neither applies: "No answer", or "No response" after 3 minutes |
-| 6 | `en` | Answer but stay silent | Asked a second time, then "We did not receive a response"; row with call_status NO_SPEECH, reason NO_RESPONSE |
-
-For each call also check that the worksheet name contains your subject (not
-`UNKNOWN`), that the follow-up question comes about 4 seconds after you stop
-speaking, the closing message after the second answer and the call hangs up cleanly (no "application error"), and that
-each call produces exactly one row. If Telugu or Hindi replies come back empty or
-wrong, try another model in `FIXED` in `recognition.py`
-(for example `googlev2_short`, or `None` to use Twilio's default model).
-
-## Tests
+## Running tests
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest
-```
-The tests never contact Twilio, Google or Sarvam; all network calls are mocked.
-
-To check your Sarvam key by hand (uses about 1 second of credits):
-```bash
-python scripts/sarvam_smoke_test.py
+pytest
+ruff check .
+black --check .
 ```
 
-## Research experiments
+The tests never contact Twilio, Google or Sarvam: every network call is mocked, and no secrets are needed. GitHub Actions runs the same checks on every push and pull request.
 
-See [docs/EXPERIMENT_GUIDE.md](docs/EXPERIMENT_GUIDE.md) for recording
-consent, the `labels.csv` format, `scripts/benchmark.py`,
-`scripts/summarize_live.py` and `scripts/reprocess_rows.py` (re-runs the
-understanding step on an existing worksheet and writes a CSV; dry run by
-default, asks before spending credits).
+## Project structure
+
+```
+.
+├── app/
+│   ├── main.py              # FastAPI app, startup, background jobs
+│   ├── config.py            # settings from .env
+│   ├── security.py          # faculty session check, Twilio webhook verification
+│   ├── routes/
+│   │   ├── auth.py          # login, logout, current user
+│   │   ├── calls.py         # Twilio webhooks (question, answer, recording, status)
+│   │   └── dashboard.py     # start calls, results, worksheet API
+│   ├── services/
+│   │   ├── caller.py        # place calls through the Twilio REST API
+│   │   ├── recognition.py   # speech-recognition settings per language
+│   │   ├── replies.py       # save results, CHECK_ANSWER, stale-call handling
+│   │   ├── sarvam.py        # Sarvam translation and speech-to-text
+│   │   ├── sheets.py        # roster and daily worksheets
+│   │   ├── sheet_writer.py  # retried writes and the pending-row queue
+│   │   ├── store.py         # SQLite call status
+│   │   ├── recordings.py    # Twilio recording download (paid accounts)
+│   │   ├── experiment_log.py
+│   │   └── audio.py         # ffmpeg helpers for the benchmark
+│   └── nlp/
+│       ├── classifier.py    # keyword classifier
+│       ├── keywords.py      # English, Telugu and Hindi keyword lists
+│       ├── pipeline.py      # reply pipeline and decision rule
+│       ├── understand.py    # LLM understanding step and its prompt
+│       └── prompts.py       # call wording and voices
+├── frontend/                # dashboard (HTML, CSS, JS)
+├── scripts/                 # faculty accounts, benchmark, evaluation tools
+├── tests/                   # pytest suite
+├── docs/EXPERIMENT_GUIDE.md # data collection and evaluation guide
+├── Dockerfile
+├── pyproject.toml           # ruff, black and pytest configuration
+├── requirements.txt
+└── requirements-dev.txt
+```
+
+## Screenshots
+
+<!-- Replace the placeholders with real screenshots, e.g. docs/images/login.png -->
+
+| Login | Dashboard |
+|---|---|
+| ![Login](docs/images/login.png) | ![Dashboard](docs/images/dashboard.png) |
+
+| Live call status | Results worksheet |
+|---|---|
+| ![Call status](docs/images/call-status.png) | ![Results](docs/images/results.png) |
+
+## Limitations
+
+- **Twilio trial accounts** can only call verified numbers, play a trial message at the start of every call, and refuse some call parameters. In trial mode the server sends only the basic parameters, so answering-machine detection and the ring timeout are off. Recording, needed for the `auto` language, requires a paid account.
+- A public https URL (for example ngrok) is required for Twilio to reach the server. The free ngrok address changes on every restart, so `BASE_URL` must be updated each time.
+- Speech recognition on phone audio is imperfect, especially for code-mixed Telugu and Hindi. Uncertain results are therefore flagged for review instead of trusted blindly.
+- Each call costs Twilio minutes plus a small amount of Sarvam credit for translation and the understanding step.
+
+## Research
+
+A paper on the pilot study of this system, covering multilingual call handling and the comparison of keyword and LLM classification, is in preparation. The evaluation tools are described in [docs/EXPERIMENT_GUIDE.md](docs/EXPERIMENT_GUIDE.md).
+
+## Team
+
+- Atmakuri Tagore Nandan
+- Gunta Charan
+- Mohit Galoth
+- Banoth Vijay
+- Abdul Rahman
+
+**Guide:** C. M. Preethi, Department of Computer Science and Engineering, Hyderabad Institute of Technology and Management (HITAM)

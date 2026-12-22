@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.ruff_cache/
 .venv/
 venv/
 
@@ -33,15 +34,3 @@ code_for_review.zip
 # OS files
 .DS_Store
 __MACOSX/
-
-# AI coding tool folders
-.claude/
-.gemini/
-.antigravity/
-.cursor/
-.agent/
-.agents/
-.windsurf/
-.codeium/
-.continue/
-.aider*

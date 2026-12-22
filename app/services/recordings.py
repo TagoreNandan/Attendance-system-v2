@@ -5,7 +5,7 @@ import time
 
 import requests
 
-import config
+from app import config
 
 DOWNLOAD_TIMEOUT_SECONDS = 30
 # The recording can take a moment to become available after the call

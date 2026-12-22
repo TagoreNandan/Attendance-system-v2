@@ -18,9 +18,9 @@ import re
 
 import requests
 
-import config
-from keywords import ALL_REASONS
-from services import sarvam
+from app import config
+from app.nlp.keywords import ALL_REASONS
+from app.services import sarvam
 
 CHAT_URL = "https://api.sarvam.ai/v1/chat/completions"
 CONNECT_TIMEOUT = 5
@@ -101,10 +101,11 @@ Transcript (Hindi): "घर में शादी है जी"
 
 
 class UnderstandError(RuntimeError):
-    pass
+    """The understanding step failed; the caller falls back to keywords."""
 
 
 def chat_model():
+    """Sarvam chat model name (SARVAM_CHAT_MODEL)."""
     return config.env("SARVAM_CHAT_MODEL", "sarvam-105b")
 
 
@@ -117,18 +118,25 @@ def estimate_cost_inr(texts):
     """Rough cost in rupees of understanding these transcripts."""
     input_tokens = sum(estimate_tokens(t) for t in texts)
     output_tokens = 150 * len(texts)
-    return (input_tokens * PRICE_INPUT_PER_MILLION + output_tokens * PRICE_OUTPUT_PER_MILLION) / 1_000_000
+    return (
+        input_tokens * PRICE_INPUT_PER_MILLION + output_tokens * PRICE_OUTPUT_PER_MILLION
+    ) / 1_000_000
 
 
 def cost_from_usage(usage):
+    """Cost in rupees from the token usage the API reports."""
     usage = usage or {}
-    return (usage.get("prompt_tokens", 0) * PRICE_INPUT_PER_MILLION
-            + usage.get("completion_tokens", 0) * PRICE_OUTPUT_PER_MILLION) / 1_000_000
+    return (
+        usage.get("prompt_tokens", 0) * PRICE_INPUT_PER_MILLION
+        + usage.get("completion_tokens", 0) * PRICE_OUTPUT_PER_MILLION
+    ) / 1_000_000
 
 
 def _user_message(original_text, language, english_literal):
-    message = (f"Language: {LANGUAGE_NAMES.get(language, language)}\n"
-               f"Transcript: {original_text[:MAX_INPUT_CHARS]}")
+    message = (
+        f"Language: {LANGUAGE_NAMES.get(language, language)}\n"
+        f"Transcript: {original_text[:MAX_INPUT_CHARS]}"
+    )
     if english_literal and english_literal != original_text:
         message += f"\nMachine translation (may be wrong): {english_literal[:MAX_INPUT_CHARS]}"
     return message
@@ -143,7 +151,7 @@ def _json_from(content):
     try:
         return json.loads(fenced.group(0))
     except ValueError as error:
-        raise UnderstandError(f"reply is not valid JSON ({error})")
+        raise UnderstandError(f"reply is not valid JSON ({error})") from error
 
 
 def validate(data):
@@ -161,8 +169,8 @@ def validate(data):
 
     try:
         confidence = float(data.get("confidence"))
-    except (TypeError, ValueError):
-        raise UnderstandError("confidence is not a number")
+    except (TypeError, ValueError) as error:
+        raise UnderstandError("confidence is not a number") from error
     if not 0 <= confidence <= 1:
         raise UnderstandError("confidence outside 0-1")
 
@@ -191,7 +199,7 @@ def understand(original_text, language, english_literal=""):
     try:
         key = sarvam._api_key()
     except sarvam.SarvamError as error:
-        raise UnderstandError(str(error))
+        raise UnderstandError(str(error)) from error
 
     payload = {
         "model": chat_model(),
@@ -200,25 +208,27 @@ def understand(original_text, language, english_literal=""):
             {"role": "user", "content": _user_message(original_text, language, english_literal)},
         ],
         "temperature": 0,
-        "reasoning_effort": None,       # no hidden reasoning: faster and cheaper
+        "reasoning_effort": None,  # no hidden reasoning: faster and cheaper
         "max_tokens": MAX_OUTPUT_TOKENS,
         "response_format": {"type": "json_object"},
     }
     try:
         response = requests.post(
-            CHAT_URL, headers={"api-subscription-key": key}, json=payload,
+            CHAT_URL,
+            headers={"api-subscription-key": key},
+            json=payload,
             timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
         )
     except requests.RequestException as error:
-        raise UnderstandError(f"network error ({type(error).__name__})")
+        raise UnderstandError(f"network error ({type(error).__name__})") from error
 
     try:
         body = sarvam._check(response, "chat")
         content = body["choices"][0]["message"]["content"]
     except sarvam.SarvamError as error:
-        raise UnderstandError(str(error))
-    except (KeyError, IndexError, TypeError):
-        raise UnderstandError("unexpected response shape")
+        raise UnderstandError(str(error)) from error
+    except (KeyError, IndexError, TypeError) as error:
+        raise UnderstandError("unexpected response shape") from error
 
     result = validate(_json_from(content))
     result["cost_inr"] = cost_from_usage(body.get("usage"))

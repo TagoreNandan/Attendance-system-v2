@@ -12,6 +12,7 @@ import jiwer
 
 
 def normalise_text(text):
+    """Lower-case, remove punctuation and collapse spaces before scoring."""
     text = unicodedata.normalize("NFC", str(text or "")).lower()
     # Unicode category "P*" is punctuation; the danda characters are in it too
     cleaned = "".join(" " if unicodedata.category(ch).startswith("P") else ch for ch in text)
@@ -30,6 +31,7 @@ def error_rates(references, hypotheses):
 
 
 def accuracy(expected, predicted):
+    """Share of labelled items predicted correctly (blank labels are skipped)."""
     pairs = [(e, p) for e, p in zip(expected, predicted) if e]
     if not pairs:
         return None
@@ -59,11 +61,13 @@ def macro_f1(expected, predicted):
 
 
 def mean(values):
+    """Average of the values, or None when empty."""
     values = [float(v) for v in values if v not in (None, "")]
     return sum(values) / len(values) if values else None
 
 
 def fmt(value, percent=False):
+    """Format a number for a Markdown table."""
     if value is None:
         return "–"
     return f"{value * 100:.1f}%" if percent else f"{value:.0f}"
@@ -83,8 +87,14 @@ def summary_table(rows, group_keys):
         wer, cer = error_rates([r["reference"] for r in items], [r["hypothesis"] for r in items])
         expected = [r["expected_reason"] for r in items]
         predicted = [r["predicted_reason"] for r in items]
-        cells = [*key, str(len(items)), fmt(wer, True), fmt(cer, True),
-                 fmt(accuracy(expected, predicted), True), fmt(macro_f1(expected, predicted), True),
-                 fmt(mean(r["total_ms"] for r in items))]
+        cells = [
+            *key,
+            str(len(items)),
+            fmt(wer, True),
+            fmt(cer, True),
+            fmt(accuracy(expected, predicted), True),
+            fmt(macro_f1(expected, predicted), True),
+            fmt(mean(r["total_ms"] for r in items)),
+        ]
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines)

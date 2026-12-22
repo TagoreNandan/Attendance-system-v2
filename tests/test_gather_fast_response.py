@@ -7,8 +7,8 @@ import unittest
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlencode
 
-from main import app
-from services import sheets, store
+from app.main import app
+from app.services import sheets, store
 
 SLOW_WRITE_SECONDS = 20
 
@@ -22,10 +22,16 @@ async def call_app(path, form):
     body = urlencode(form).encode()
     path_only, _, query = path.partition("?")
     scope = {
-        "type": "http", "http_version": "1.1", "method": "POST",
-        "path": path_only, "raw_path": path_only.encode(), "root_path": "",
-        "query_string": query.encode(), "scheme": "https",
-        "server": ("example.test", 443), "client": ("127.0.0.1", 1234),
+        "type": "http",
+        "http_version": "1.1",
+        "method": "POST",
+        "path": path_only,
+        "raw_path": path_only.encode(),
+        "root_path": "",
+        "query_string": query.encode(),
+        "scheme": "https",
+        "server": ("example.test", 443),
+        "client": ("127.0.0.1", 1234),
         "headers": [
             (b"host", b"example.test"),
             (b"content-type", b"application/x-www-form-urlencoded"),
@@ -73,7 +79,7 @@ class TestGatherRespondsImmediately(unittest.TestCase):
         sheet.append_row.side_effect = slow_append
 
         async def scenario():
-            with patch("services.sheets.create_daily_sheet", return_value=sheet):
+            with patch("app.services.sheets.create_daily_sheet", return_value=sheet):
                 started, sent, task = await call_app(path, form)
                 # Wait until the response body has gone out
                 while sent["body_sent_at"] is None:
@@ -108,7 +114,9 @@ class TestGatherRespondsImmediately(unittest.TestCase):
 
     def test_follow_up_answer_also_returns_at_once(self):
         # With the follow-up question, the row is written after the second answer
-        store.save_first_part("CA_SLOW_2", "2026-01-02", "202", "Math", "A", "CSE", "en", "He has fever")
+        store.save_first_part(
+            "CA_SLOW_2", "2026-01-02", "202", "Math", "A", "CSE", "en", "He has fever"
+        )
         with patch.dict("os.environ", {"FOLLOW_UP_ENABLED": "true"}):
             row = self.check_slow_write(
                 "/gather-action?roll=202&subject=Math&section=A&department=CSE&date=2026-01-02&lang=en&stage=2",
@@ -121,15 +129,19 @@ class TestGatherRespondsImmediately(unittest.TestCase):
 class TestSheetWriterRetries(unittest.TestCase):
 
     def test_retries_then_queues_and_retry_pending_saves(self):
-        from services import sheet_writer
+        from app.services import sheet_writer
 
-        with patch("services.sheets.append_row", side_effect=RuntimeError("Sheets down")) as failing:
-            outcome = sheet_writer.save_row("2026-01-01_CSE_Math_A", ["301", "Math"], sleep=lambda s: None)
+        with patch(
+            "app.services.sheets.append_row", side_effect=RuntimeError("Sheets down")
+        ) as failing:
+            outcome = sheet_writer.save_row(
+                "2026-01-01_CSE_Math_A", ["301", "Math"], sleep=lambda s: None
+            )
         self.assertEqual(outcome, "queued")
         self.assertEqual(failing.call_count, 4)  # first try + 3 retries
         self.assertGreaterEqual(sheet_writer.pending_count(), 1)
 
-        with patch("services.sheets.append_row") as working:
+        with patch("app.services.sheets.append_row") as working:
             result = sheet_writer.retry_pending()
         self.assertGreaterEqual(result["saved"], 1)
         self.assertEqual(result["still_pending"], 0)
@@ -137,9 +149,11 @@ class TestSheetWriterRetries(unittest.TestCase):
         self.assertEqual(sheet_writer.pending_count(), 0)
 
     def test_succeeds_after_one_failure(self):
-        from services import sheet_writer
+        from app.services import sheet_writer
 
-        with patch("services.sheets.append_row", side_effect=[RuntimeError("blip"), None]) as flaky:
+        with patch(
+            "app.services.sheets.append_row", side_effect=[RuntimeError("blip"), None]
+        ) as flaky:
             outcome = sheet_writer.save_row("S", ["1"], sleep=lambda s: None)
         self.assertEqual(outcome, "saved")
         self.assertEqual(flaky.call_count, 2)

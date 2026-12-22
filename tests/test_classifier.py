@@ -1,6 +1,6 @@
 import unittest
 
-from classifier import classify, detect_reason
+from app.nlp.classifier import classify
 
 
 class TestClassifier(unittest.TestCase):
@@ -59,7 +59,7 @@ class TestClassifier(unittest.TestCase):
 
     def test_no_substring_matches(self):
         self.check("he is ill", "SICK")
-        self.check("he will come", "OTHER")          # "ill" inside "will"
+        self.check("he will come", "OTHER")  # "ill" inside "will"
         self.check("the coldplay concert", "OTHER")  # "cold" inside "coldplay"
 
     def test_empty_text(self):
@@ -83,9 +83,6 @@ class TestClassifier(unittest.TestCase):
     def test_english_wins_over_indic(self):
         # The English translation is the main signal
         self.check("He has fever", "SICK", original="ఊరికి వెళ్ళాము")
-
-    def test_detect_reason_wrapper(self):
-        self.assertEqual(detect_reason("he has cough"), "SICK")
 
 
 if __name__ == "__main__":

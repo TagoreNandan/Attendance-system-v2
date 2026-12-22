@@ -10,20 +10,36 @@ from urllib.parse import parse_qs, urlsplit
 from fastapi.testclient import TestClient
 from twilio.request_validator import RequestValidator
 
-import config
-from main import app
-from services import caller, sheets
+from app import config
+from app.main import app
+from app.services import caller, sheets
 
 client = TestClient(app)
 TOKEN = "sig-token"
 # These tests check the signature itself, on the plain paths
-SIGNED_ENV = {"VALIDATE_TWILIO_SIGNATURE": "true", "WEBHOOK_PROTECTION": "signature", "TWILIO_TOKEN": TOKEN}
+SIGNED_ENV = {
+    "VALIDATE_TWILIO_SIGNATURE": "true",
+    "WEBHOOK_PROTECTION": "signature",
+    "TWILIO_TOKEN": TOKEN,
+}
 
-CONTEXT = {"roll": "22A91A0501", "subject": "Advanced Engineering", "section": "A",
-           "department": "CSE", "date": "2026-12-22", "lang": "te"}
+CONTEXT = {
+    "roll": "00A00A0501",
+    "subject": "Advanced Engineering",
+    "section": "A",
+    "department": "CSE",
+    "date": "2026-12-22",
+    "lang": "te",
+}
 SPECIAL = dict(CONTEXT, subject="R&D / Lab #1 + Café", department="E&C")
-CALL_FORM = {"CallSid": "CA_SIG_URL", "AccountSid": "ACtest", "From": "+15550000000",
-             "To": "+919000000001", "CallStatus": "in-progress", "Direction": "outbound-api"}
+CALL_FORM = {
+    "CallSid": "CA_SIG_URL",
+    "AccountSid": "ACtest",
+    "From": "+15550000000",
+    "To": "+910000000001",
+    "CallStatus": "in-progress",
+    "Direction": "outbound-api",
+}
 
 
 def sign(url, params):
@@ -63,16 +79,25 @@ class TestQueryStrings(unittest.TestCase):
     def test_post_twiml_gather(self):
         for context in (CONTEXT, SPECIAL):
             url = self.url("/twiml-gather", context)
-            response = client.post(local_path(url), data=CALL_FORM,
-                                   headers={"X-Twilio-Signature": sign(url, CALL_FORM)})
+            response = client.post(
+                local_path(url),
+                data=CALL_FORM,
+                headers={"X-Twilio-Signature": sign(url, CALL_FORM)},
+            )
             self.assertEqual(response.status_code, 200, context["subject"])
 
     def test_post_gather_action(self):
-        form = dict(CALL_FORM, CallSid="CA_SIG_ACTION", SpeechResult="మా అబ్బాయికి జ్వరం", Confidence="0.9")
+        form = dict(
+            CALL_FORM, CallSid="CA_SIG_ACTION", SpeechResult="మా అబ్బాయికి జ్వరం", Confidence="0.9"
+        )
         url = self.url("/gather-action", dict(SPECIAL, attempt=1))
-        with patch("services.sheets.create_daily_sheet", return_value=MagicMock()), \
-                patch("services.sarvam.translate_to_english", return_value="Our son has fever"):
-            response = client.post(local_path(url), data=form, headers={"X-Twilio-Signature": sign(url, form)})
+        with (
+            patch("app.services.sheets.create_daily_sheet", return_value=MagicMock()),
+            patch("app.services.sarvam.translate_to_english", return_value="Our son has fever"),
+        ):
+            response = client.post(
+                local_path(url), data=form, headers={"X-Twilio-Signature": sign(url, form)}
+            )
         self.assertEqual(response.status_code, 200)
         self.assertIn("<Hangup", response.text)
 
@@ -85,10 +110,14 @@ class TestQueryStrings(unittest.TestCase):
     def test_tampered_query_rejected(self):
         url = self.url("/twiml-gather", CONTEXT)
         signature = sign(url, CALL_FORM)
-        for tampered in (url.replace("lang=te", "lang=hi"),
-                         url.replace("Advanced%20Engineering", "Other%20Subject"),
-                         url + "&extra=1"):
-            response = client.post(local_path(tampered), data=CALL_FORM, headers={"X-Twilio-Signature": signature})
+        for tampered in (
+            url.replace("lang=te", "lang=hi"),
+            url.replace("Advanced%20Engineering", "Other%20Subject"),
+            url + "&extra=1",
+        ):
+            response = client.post(
+                local_path(tampered), data=CALL_FORM, headers={"X-Twilio-Signature": signature}
+            )
             self.assertEqual(response.status_code, 403, tampered)
 
     def test_reordered_or_re_encoded_query_rejected(self):
@@ -96,8 +125,10 @@ class TestQueryStrings(unittest.TestCase):
         # same values is a different URL for Twilio's signature
         url = self.url("/twiml-gather", CONTEXT)
         signature = sign(url, {})
-        reordered = url.replace("roll=22A91A0501&subject=Advanced%20Engineering",
-                                "subject=Advanced%20Engineering&roll=22A91A0501")
+        reordered = url.replace(
+            "roll=00A00A0501&subject=Advanced%20Engineering",
+            "subject=Advanced%20Engineering&roll=00A00A0501",
+        )
         plus_spaces = url.replace("%20", "+")
         for other in (reordered, plus_spaces):
             response = client.get(local_path(other), headers={"X-Twilio-Signature": signature})
@@ -105,7 +136,9 @@ class TestQueryStrings(unittest.TestCase):
 
     def test_url_signed_with_plus_spaces_is_accepted_as_sent(self):
         # Older call URLs used "+" for spaces; the raw query still validates
-        url = f"{config.base_url()}/twiml-gather?roll=22A91A0501&subject=Advanced+Engineering&lang=te"
+        url = (
+            f"{config.base_url()}/twiml-gather?roll=00A00A0501&subject=Advanced+Engineering&lang=te"
+        )
         response = client.get(local_path(url), headers={"X-Twilio-Signature": sign(url, {})})
         self.assertEqual(response.status_code, 200)
 
@@ -113,25 +146,30 @@ class TestQueryStrings(unittest.TestCase):
         url = self.url("/gather-action", CONTEXT)
         form = dict(CALL_FORM, SpeechResult="He has fever")
         signature = sign(url, form)
-        response = client.post(local_path(url), data=dict(form, SpeechResult="wedding"),
-                               headers={"X-Twilio-Signature": signature})
+        response = client.post(
+            local_path(url),
+            data=dict(form, SpeechResult="wedding"),
+            headers={"X-Twilio-Signature": signature},
+        )
         self.assertEqual(response.status_code, 403)
 
     def test_failure_log_has_no_personal_data(self):
         url = self.url("/twiml-gather", CONTEXT)
         signature = sign(url, {})
         bad = url.replace("%20", "+")
-        with self.assertLogs("security", level=logging.WARNING) as logs:
+        with self.assertLogs("app.security", level=logging.WARNING) as logs:
             client.get(local_path(bad), headers={"X-Twilio-Signature": signature})
         text = "\n".join(logs.output)
         self.assertIn("/twiml-gather", text)
         self.assertIn("query string: yes", text)
         self.assertIn("would match with '+' and '%20' swapped", text)
-        for private in ("22A91A0501", "Advanced", "Engineering", signature):
+        for private in ("00A00A0501", "Advanced", "Engineering", signature):
             self.assertNotIn(private, text)
 
-        with self.assertLogs("security", level=logging.WARNING) as logs:
-            client.post("/call-status", data={"CallSid": "CA_X"}, headers={"X-Twilio-Signature": "bad"})
+        with self.assertLogs("app.security", level=logging.WARNING) as logs:
+            client.post(
+                "/call-status", data={"CallSid": "CA_X"}, headers={"X-Twilio-Signature": "bad"}
+            )
         self.assertIn("query string: no", "\n".join(logs.output))
 
 
@@ -149,31 +187,45 @@ class TestGeneratedUrlsRoundTrip(unittest.TestCase):
     def test_place_call_urls_and_action_url(self):
         response = MagicMock(status_code=201)
         response.json.return_value = {"sid": "CA_SIG_RT"}
-        with patch("services.caller.requests.post", return_value=response) as post:
-            caller.place_call("919000000001", "22A91A0501", "Advanced Engineering", "A", "E&C", "2026-12-22", "te")
+        with patch("app.services.caller.requests.post", return_value=response) as post:
+            caller.place_call(
+                "910000000001", "00A00A0501", "Advanced Engineering", "A", "E&C", "2026-12-22", "te"
+            )
         data = post.call_args[1]["data"]
         call_url, status_url = data["Url"], data["StatusCallback"]
         self.assertIn("subject=Advanced%20Engineering", call_url)
         self.assertIn("department=E%26C", call_url)
 
         form = dict(CALL_FORM, CallSid="CA_SIG_RT")
-        twiml = client.post(local_path(call_url), data=form, headers={"X-Twilio-Signature": sign(call_url, form)})
+        twiml = client.post(
+            local_path(call_url), data=form, headers={"X-Twilio-Signature": sign(call_url, form)}
+        )
         self.assertEqual(twiml.status_code, 200)
 
         # The <Gather action> URL in the TwiML, as Twilio will call it
-        action_url = re.search(r'<Gather action="([^"]+)"', twiml.text).group(1).replace("&amp;", "&")
+        action_url = (
+            re.search(r'<Gather action="([^"]+)"', twiml.text).group(1).replace("&amp;", "&")
+        )
         self.assertIn("subject=Advanced%20Engineering", action_url)
         reply = dict(form, SpeechResult="He has fever")
-        with patch("services.sheets.create_daily_sheet", return_value=MagicMock()) as sheet, \
-                patch("services.sarvam.translate_to_english", return_value="He has fever"):
-            answer = client.post(local_path(action_url), data=reply,
-                                 headers={"X-Twilio-Signature": sign(action_url, reply)})
+        with (
+            patch("app.services.sheets.create_daily_sheet", return_value=MagicMock()) as sheet,
+            patch("app.services.sarvam.translate_to_english", return_value="He has fever"),
+        ):
+            answer = client.post(
+                local_path(action_url),
+                data=reply,
+                headers={"X-Twilio-Signature": sign(action_url, reply)},
+            )
         self.assertEqual(answer.status_code, 200)
         sheet.assert_called_once_with("2026-12-22_E&C_Advanced Engineering_A")
 
         status = dict(form, CallStatus="completed")
-        ended = client.post(local_path(status_url), data=status,
-                            headers={"X-Twilio-Signature": sign(status_url, status)})
+        ended = client.post(
+            local_path(status_url),
+            data=status,
+            headers={"X-Twilio-Signature": sign(status_url, status)},
+        )
         self.assertEqual(ended.status_code, 204)
 
 

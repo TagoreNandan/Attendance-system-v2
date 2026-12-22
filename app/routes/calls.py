@@ -18,14 +18,18 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import Response
 from twilio.twiml.voice_response import VoiceResponse
 
-import config
-import prompts
-import recognition
-from security import verify_twilio_webhook
-from services import store
-from services.replies import (finish_call, handle_recorded_reply, handle_spoken_reply,
-                              lowest_confidence, record_no_response)
-from services.sheets import normalise_roll
+from app import config
+from app.nlp import prompts
+from app.security import verify_twilio_webhook
+from app.services import recognition, store
+from app.services.replies import (
+    finish_call,
+    handle_recorded_reply,
+    handle_spoken_reply,
+    lowest_confidence,
+    record_no_response,
+)
+from app.services.sheets import normalise_roll
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +38,8 @@ router = APIRouter(dependencies=[Depends(verify_twilio_webhook)])
 # Speech recognition per language: recognition.py (English settings come from .env)
 # Seconds of silence that end the parent's answer: config.speech_timeout_seconds()
 # (SPEECH_TIMEOUT_SECONDS, default 4). Twilio stops listening after 60 seconds.
-START_SPEAKING_TIMEOUT = "6"   # seconds the parent has to start speaking
-MAX_SPEECH_ATTEMPTS = 2        # ask once more if nothing was heard
+START_SPEAKING_TIMEOUT = "6"  # seconds the parent has to start speaking
+MAX_SPEECH_ATTEMPTS = 2  # ask once more if nothing was heard
 RECORD_MAX_SECONDS = 20
 RECORD_SILENCE_TIMEOUT = 3
 
@@ -43,16 +47,28 @@ SPOKEN_LANGUAGES = ("en", "te", "hi")
 CONTEXT_FIELDS = ("roll", "subject", "section", "department", "date")
 
 # AnsweredBy values (answering machine detection) that mean "not a person"
-MACHINE_ANSWERS = ("machine_start", "machine_end_beep", "machine_end_silence", "machine_end_other", "fax")
+MACHINE_ANSWERS = (
+    "machine_start",
+    "machine_end_beep",
+    "machine_end_silence",
+    "machine_end_other",
+    "fax",
+)
 
 # Final CallStatus values without a conversation -> status shown on the dashboard
-UNANSWERED_STATUSES = {"no-answer": "No answer", "busy": "Busy", "failed": "Failed", "canceled": "Canceled"}
+UNANSWERED_STATUSES = {
+    "no-answer": "No answer",
+    "busy": "Busy",
+    "failed": "Failed",
+    "canceled": "Canceled",
+}
 
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def recording_enabled():
     # Off by default: Twilio trial accounts block <Record>
+    """True when RECORDING_ENABLED is set (paid Twilio accounts only)."""
     return config.env_flag("RECORDING_ENABLED")
 
 
@@ -65,6 +81,7 @@ def effective_language(language):
 
 
 def twiml(response):
+    """Wrap a VoiceResponse as an XML response."""
     return Response(content=str(response), media_type="application/xml")
 
 
@@ -101,11 +118,13 @@ async def load_call(request: Request):
 
 
 def webhook_url(path, call, **extra):
+    """Absolute webhook URL for `path`, carrying the call details in the query string."""
     query = config.query_string({**{k: call[k] for k in CONTEXT_FIELDS}, **extra})
     return f"{config.webhook_base_url()}{path}?{query}"
 
 
 def spoken_language(request: Request):
+    """The call language from the `lang` query parameter (en, te or hi)."""
     language = request.query_params.get("lang") or "en"
     return language if language in SPOKEN_LANGUAGES else "en"
 
@@ -144,15 +163,22 @@ def add_speech_gather(response, call, language, line, attempt=1, stage=1):
 def claim(call):
     """True for the first final answer of a call; False for duplicates."""
     return store.claim_reply(
-        call["call_sid"], call["date"], call["roll"], call["subject"],
-        call["section"], call["department"], call.get("language", "en"),
+        call["call_sid"],
+        call["date"],
+        call["roll"],
+        call["subject"],
+        call["section"],
+        call["department"],
+        call.get("language", "en"),
     )
 
 
 # -------------------- ASK THE QUESTION --------------------
 
+
 @router.api_route("/twiml-gather", methods=["GET", "POST"])
 async def twiml_gather(request: Request, background_tasks: BackgroundTasks):
+    """Twilio's first request when the parent answers: play the question and listen."""
     call, form = await load_call(request)
     language = effective_language(request.query_params.get("lang"))
     response = VoiceResponse()
@@ -160,7 +186,9 @@ async def twiml_gather(request: Request, background_tasks: BackgroundTasks):
     # With MachineDetection=Enable Twilio tells us who answered
     answered_by = (form.get("AnsweredBy") or request.query_params.get("AnsweredBy") or "").lower()
     if answered_by in MACHINE_ANSWERS:
-        logger.info("Roll %s (%s): answered by %s, hanging up", call["roll"], call["call_sid"], answered_by)
+        logger.info(
+            "Roll %s (%s): answered by %s, hanging up", call["roll"], call["call_sid"], answered_by
+        )
         call["language"] = language
         if call["call_sid"] and claim(call):
             background_tasks.add_task(record_no_response, call, "VOICEMAIL", "Voicemail")
@@ -187,8 +215,10 @@ async def twiml_gather(request: Request, background_tasks: BackgroundTasks):
 
 # -------------------- RECEIVE THE ANSWER --------------------
 
+
 @router.post("/gather-action")
 async def gather_action(request: Request, background_tasks: BackgroundTasks):
+    """The parent's spoken answer (or silence) from <Gather>."""
     call, form = await load_call(request)
     language = spoken_language(request)
     call["call_sid"] = call["call_sid"] or f"GATHER_CALL_{call['roll']}"
@@ -202,7 +232,13 @@ async def gather_action(request: Request, background_tasks: BackgroundTasks):
     except ValueError:
         attempt, stage = MAX_SPEECH_ATTEMPTS, 1
 
-    logger.info("Reply for roll %s (%s), stage %d, attempt %d", call["roll"], call["call_sid"], stage, attempt)
+    logger.info(
+        "Reply for roll %s (%s), stage %d, attempt %d",
+        call["roll"],
+        call["call_sid"],
+        stage,
+        attempt,
+    )
     response = VoiceResponse()
 
     if stage == 2:
@@ -216,8 +252,15 @@ async def gather_action(request: Request, background_tasks: BackgroundTasks):
         # Keep the first part and ask "Anything else?", so an answer with
         # pauses is not cut off. The row is written after the follow-up.
         stored = store.save_first_part(
-            call["call_sid"], call["date"], call["roll"], call["subject"], call["section"],
-            call["department"], language, speech, confidence,
+            call["call_sid"],
+            call["date"],
+            call["roll"],
+            call["subject"],
+            call["section"],
+            call["department"],
+            language,
+            speech,
+            confidence,
         )
         known = store.get_call(call["call_sid"]) or {}
         if not stored and known.get("status") not in store.CLAIMABLE_STATUSES:
@@ -257,7 +300,9 @@ def finish_answer(response, call, language, speech, confidence, background_tasks
 
     text = " ".join(part for part in (known.get("first_part", ""), speech) if part)
     if text:
-        combined_confidence = lowest_confidence(known.get("first_confidence"), confidence if speech else None)
+        combined_confidence = lowest_confidence(
+            known.get("first_confidence"), confidence if speech else None
+        )
         background_tasks.add_task(handle_spoken_reply, call, text, combined_confidence)
         prompts.say_line(response, language, "closing")
     else:
@@ -269,6 +314,7 @@ def finish_answer(response, call, language, speech, confidence, background_tasks
 
 @router.post("/recording-action")
 async def recording_action(request: Request, background_tasks: BackgroundTasks):
+    """The recorded answer from <Record> (RECORDING_ENABLED only)."""
     call, form = await load_call(request)
     call["call_sid"] = call["call_sid"] or f"RECORDING_{call['roll']}"
     call["language"] = "auto"
@@ -295,6 +341,7 @@ async def recording_action(request: Request, background_tasks: BackgroundTasks):
 
 
 # -------------------- CALL OUTCOME --------------------
+
 
 @router.post("/call-status")
 async def call_status(request: Request, background_tasks: BackgroundTasks):

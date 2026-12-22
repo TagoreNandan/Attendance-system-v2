@@ -9,30 +9,37 @@ from pathlib import Path
 
 import requests
 
-import config
+from app import config
 
 STT_URL = "https://api.sarvam.ai/speech-to-text"
 TRANSLATE_URL = "https://api.sarvam.ai/translate"
 
-STT_MODEL = "saaras:v4"          # current recommended speech-to-text model
-TRANSLATE_MODEL = "mayura:v1"    # supports te/hi -> en and source "auto"
-TRANSLATE_MAX_CHARS = 1000       # input limit for mayura:v1
+STT_MODEL = "saaras:v4"  # current recommended speech-to-text model
+TRANSLATE_MODEL = "mayura:v1"  # supports te/hi -> en and source "auto"
+TRANSLATE_MAX_CHARS = 1000  # input limit for mayura:v1
 
 # language_code "unknown" makes Sarvam detect the language itself
 AUTO_DETECT = "unknown"
 
 # Our short codes -> Sarvam's BCP-47 codes
-LANGUAGE_CODES = {"en": "en-IN", "te": "te-IN", "hi": "hi-IN", "auto": AUTO_DETECT, "unknown": AUTO_DETECT}
+LANGUAGE_CODES = {
+    "en": "en-IN",
+    "te": "te-IN",
+    "hi": "hi-IN",
+    "auto": AUTO_DETECT,
+    "unknown": AUTO_DETECT,
+}
 
 CONNECT_TIMEOUT = 5
 READ_TIMEOUT = 30
 
 
 class SarvamError(RuntimeError):
-    pass
+    """A Sarvam API call failed."""
 
 
 def to_sarvam_code(language):
+    """Short language code (en, te, hi, auto) -> Sarvam's code, e.g. te-IN."""
     language = (language or "unknown").strip()
     if language in LANGUAGE_CODES:
         return LANGUAGE_CODES[language]
@@ -42,7 +49,7 @@ def to_sarvam_code(language):
 
 
 def to_short_code(sarvam_code):
-    """"te-IN" -> "te". Unknown or empty -> ""."""
+    """ "te-IN" -> "te". Unknown or empty -> ""."""
     return (sarvam_code or "").split("-")[0].lower()
 
 
@@ -57,8 +64,8 @@ def _check(response, what):
     if response.status_code == 200:
         try:
             return response.json()
-        except ValueError:
-            raise SarvamError(f"Sarvam {what}: response was not JSON")
+        except ValueError as error:
+            raise SarvamError(f"Sarvam {what}: response was not JSON") from error
     explanations = {
         400: "bad request (check language code / audio format)",
         402: "no credits left",
@@ -89,7 +96,9 @@ def speech_to_text(audio_path, language="unknown"):
                 timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
             )
     except requests.RequestException as error:
-        raise SarvamError(f"Sarvam speech-to-text: network error ({type(error).__name__})")
+        raise SarvamError(
+            f"Sarvam speech-to-text: network error ({type(error).__name__})"
+        ) from error
 
     body = _check(response, "speech-to-text")
     return {
@@ -126,7 +135,7 @@ def translate_to_english(text, source_language):
             timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
         )
     except requests.RequestException as error:
-        raise SarvamError(f"Sarvam translate: network error ({type(error).__name__})")
+        raise SarvamError(f"Sarvam translate: network error ({type(error).__name__})") from error
 
     body = _check(response, "translate")
     return (body.get("translated_text") or "").strip()

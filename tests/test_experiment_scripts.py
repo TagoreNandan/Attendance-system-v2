@@ -14,16 +14,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import benchmark  # noqa: E402
 import summarize_live  # noqa: E402
 from eval_metrics import accuracy, error_rates, macro_f1, normalise_text  # noqa: E402
-from main import app  # noqa: E402
-from services import experiment_log, sheets  # noqa: E402
+
+from app.main import app  # noqa: E402
+from app.services import experiment_log, sheets  # noqa: E402
 
 LABELS = [
-    {"file": "te_01.webm", "language": "te", "reference_transcript": "మా అబ్బాయికి జ్వరం వచ్చింది",
-     "expected_reason": "SICK", "speaker_id": "S1"},
-    {"file": "hi_01.webm", "language": "hi", "reference_transcript": "घर में शादी है।",
-     "expected_reason": "FUNCTION", "speaker_id": "S2"},
-    {"file": "en_01.webm", "language": "en", "reference_transcript": "We went to our village.",
-     "expected_reason": "TRAVEL", "speaker_id": "S3"},
+    {
+        "file": "te_01.webm",
+        "language": "te",
+        "reference_transcript": "మా అబ్బాయికి జ్వరం వచ్చింది",
+        "expected_reason": "SICK",
+        "speaker_id": "S1",
+    },
+    {
+        "file": "hi_01.webm",
+        "language": "hi",
+        "reference_transcript": "घर में शादी है।",
+        "expected_reason": "FUNCTION",
+        "speaker_id": "S2",
+    },
+    {
+        "file": "en_01.webm",
+        "language": "en",
+        "reference_transcript": "We went to our village.",
+        "expected_reason": "TRAVEL",
+        "speaker_id": "S3",
+    },
 ]
 
 
@@ -63,26 +79,31 @@ class TestBenchmarkDryRun(unittest.TestCase):
 
         with open(out / "results.csv", encoding="utf-8") as f:
             rows = list(csv.DictReader(f))
-        # 3 files x 2 conditions x 2 engines (indicconformer skipped)
-        self.assertEqual(len(rows), 12)
+        # 3 files x 2 conditions x 1 engine (indicconformer skipped)
+        self.assertEqual(len(rows), 6)
         clean_sarvam = [r for r in rows if r["engine"] == "sarvam" and r["condition"] == "clean"]
         self.assertTrue(all(float(r["wer"]) == 0 for r in clean_sarvam))
-        self.assertEqual({r["predicted_reason"] for r in clean_sarvam}, {"SICK", "FUNCTION", "TRAVEL"})
+        self.assertEqual(
+            {r["predicted_reason"] for r in clean_sarvam}, {"SICK", "FUNCTION", "TRAVEL"}
+        )
 
         summary = (out / "summary.md").read_text(encoding="utf-8")
         self.assertIn("| sarvam | clean | te |", summary)
-        self.assertIn("faster_whisper", summary)
         self.assertIn("indicconformer", summary)  # listed as not run
 
 
 class TestLiveLogging(unittest.TestCase):
 
-    @patch("services.sheets.create_daily_sheet", return_value=MagicMock())
+    @patch("app.services.sheets.create_daily_sheet", return_value=MagicMock())
     def test_live_reply_is_logged_and_summarised(self, _sheet):
         sheets._worksheet_cache.clear()
         TestClient(app).post(
             "/gather-action?roll=401&subject=Math&section=A&department=CSE",
-            data={"CallSid": "CA_LOG_1", "SpeechResult": "There is a wedding at home", "Confidence": "0.8"},
+            data={
+                "CallSid": "CA_LOG_1",
+                "SpeechResult": "There is a wedding at home",
+                "Confidence": "0.8",
+            },
         )
         entries = summarize_live.read_log(experiment_log.results_file(), ("twilio",))
         entry = next(e for e in entries if e["id"] == "CA_LOG_1")

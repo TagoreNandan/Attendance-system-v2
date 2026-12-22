@@ -5,7 +5,7 @@ results with different settings can be compared. See the speechModel and
 language sections of https://www.twilio.com/docs/voice/twiml/gather
 """
 
-import config
+from app import config
 
 FIXED = {
     # Google's telephony model is trained on phone audio and supports hi-IN
@@ -40,5 +40,7 @@ def describe(language):
     if language not in ("en", "te", "hi"):
         return {"gather_language": "", "speech_model": ""}
     settings = settings_for(language)
-    return {"gather_language": settings["language"] or "default",
-            "speech_model": settings["speech_model"] or ""}
+    return {
+        "gather_language": settings["language"] or "default",
+        "speech_model": settings["speech_model"] or "",
+    }

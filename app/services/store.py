@@ -9,7 +9,7 @@ import sqlite3
 import threading
 from datetime import datetime, timedelta
 
-import config
+from app import config
 
 _lock = threading.Lock()
 
@@ -48,8 +48,14 @@ _ADDED_COLUMNS = {"first_part": "TEXT DEFAULT ''", "first_confidence": "TEXT DEF
 
 # Columns that save_result() may change
 _UPDATABLE = {
-    "status", "reason", "needs_review", "original_text", "english_text",
-    "confidence", "saved", "language",
+    "status",
+    "reason",
+    "needs_review",
+    "original_text",
+    "english_text",
+    "confidence",
+    "saved",
+    "language",
 }
 
 
@@ -74,8 +80,17 @@ def _now():
     return datetime.now().isoformat(timespec="seconds")
 
 
-def record_call_started(call_sid, date, roll, subject, section="", department="",
-                        faculty_email="", language="en", status="Calling"):
+def record_call_started(
+    call_sid,
+    date,
+    roll,
+    subject,
+    section="",
+    department="",
+    faculty_email="",
+    language="en",
+    status="Calling",
+):
     """Save a new call (or replace the earlier call for this date/roll/subject)."""
     with _lock, _connect() as conn:
         conn.execute(
@@ -91,12 +106,23 @@ def record_call_started(call_sid, date, roll, subject, section="", department=""
                 confidence = '', saved = '', first_part = '', first_confidence = '',
                 updated_at = excluded.updated_at
             """,
-            (call_sid, date, roll, subject, section, department, faculty_email,
-             language, status, _now()),
+            (
+                call_sid,
+                date,
+                roll,
+                subject,
+                section,
+                department,
+                faculty_email,
+                language,
+                status,
+                _now(),
+            ),
         )
 
 
 def get_call(call_sid):
+    """The stored call for a CallSid as a dict, or None."""
     with _lock, _connect() as conn:
         row = conn.execute("SELECT * FROM calls WHERE call_sid = ?", (call_sid,)).fetchone()
     return dict(row) if row else None
@@ -133,14 +159,18 @@ def claim_reply(call_sid, date, roll, subject, section="", department="", langua
     return True
 
 
-def save_first_part(call_sid, date, roll, subject, section, department, language, text, confidence=None):
+def save_first_part(
+    call_sid, date, roll, subject, section, department, language, text, confidence=None
+):
     """Keep the first part of an answer while the follow-up question runs.
 
     Returns True if it was stored now; False if this call already has a first
     part (Twilio sent the same webhook twice) or is already finished.
     """
     with _lock, _connect() as conn:
-        row = conn.execute("SELECT status, first_part FROM calls WHERE call_sid = ?", (call_sid,)).fetchone()
+        row = conn.execute(
+            "SELECT status, first_part FROM calls WHERE call_sid = ?", (call_sid,)
+        ).fetchone()
         if row and (row["status"] not in CLAIMABLE_STATUSES or row["first_part"]):
             return False
         values = (text, "" if confidence is None else str(confidence), _now())
@@ -188,7 +218,8 @@ def stale_calls(older_than_seconds):
     cutoff = (datetime.now() - timedelta(seconds=older_than_seconds)).isoformat(timespec="seconds")
     with _lock, _connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM calls WHERE status IN ('Calling', 'Listening') AND updated_at < ?", (cutoff,)
+            "SELECT * FROM calls WHERE status IN ('Calling', 'Listening') AND updated_at < ?",
+            (cutoff,),
         ).fetchall()
     return [dict(row) for row in rows]
 

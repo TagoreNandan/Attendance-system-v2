@@ -12,7 +12,7 @@ import re
 from fastapi import HTTPException, Request
 from twilio.request_validator import RequestValidator
 
-import config
+from app import config
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +79,7 @@ class SecretMaskFilter(logging.Filter):
     prints the full request path."""
 
     def filter(self, record):
+        """Mask the secret in the record; never drops it."""
         if isinstance(record.args, tuple):
             record.args = tuple(mask_secret(a) if isinstance(a, str) else a for a in record.args)
         if isinstance(record.msg, str):
@@ -121,13 +122,17 @@ async def _signature_problem(request, signature):
     validator = RequestValidator(token)
     if validator.validate(public_url(request), params, signature):
         return None
-    return ("signature does not match (query string: {}; {}). "
-            "Check BASE_URL matches the ngrok address.").format(
+    return (
+        "signature does not match (query string: {}; {}). "
+        "Check BASE_URL matches the ngrok address."
+    ).format(
         "yes" if raw_query(request) else "no",
-        _space_encoding_hint(validator, request, params, signature))
+        _space_encoding_hint(validator, request, params, signature),
+    )
 
 
 async def verify_twilio_webhook(request: Request):
+    """Reply 403 unless the webhook passes the checks for WEBHOOK_PROTECTION."""
     mode = config.webhook_protection()
     if mode == "off":
         return
@@ -139,7 +144,9 @@ async def verify_twilio_webhook(request: Request):
 
     signature = request.headers.get("X-Twilio-Signature", "")
     if not signature:
-        if mode == "signature" or (mode == "both" and not config.env_flag("TWILIO_TRIAL_MODE", default=True)):
+        if mode == "signature" or (
+            mode == "both" and not config.env_flag("TWILIO_TRIAL_MODE", default=True)
+        ):
             # Header names only (no values), to see what Twilio did send
             names = ", ".join(sorted(request.headers.keys()))
             _reject(request, f"no X-Twilio-Signature header (headers received: {names})")

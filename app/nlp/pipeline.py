@@ -17,10 +17,11 @@ import logging
 import re
 import time
 
-import config
-from classifier import classify
-from keywords import UNAWARE_REASON
-from services import sarvam, understand
+from app import config
+from app.nlp import understand
+from app.nlp.classifier import classify
+from app.nlp.keywords import UNAWARE_REASON
+from app.services import sarvam
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,7 @@ def guess_language_from_script(text):
 
 
 # Names of the decision rules (stored as decision_rule in the sheet and the log)
-RULE_KEYWORDS_ONLY = "keywords_only"        # no model answer (off, failed or invalid)
+RULE_KEYWORDS_ONLY = "keywords_only"  # no model answer (off, failed or invalid)
 RULE_LOW_CONFIDENCE = "low_confidence_llm_ignored"
 RULE_AGREE = "agree"
 RULE_PARENT_UNAWARE = "parent_unaware"
@@ -65,14 +66,22 @@ def decide_reason(keyword_reason, keyword_needs_review, llm_reason=None, llm_con
     OTHER and PARENT_UNAWARE always need review.
     """
     if not llm_reason:
-        final, needs_review, rule, check = keyword_reason, keyword_needs_review, RULE_KEYWORDS_ONLY, False
+        final, needs_review, rule, check = (
+            keyword_reason,
+            keyword_needs_review,
+            RULE_KEYWORDS_ONLY,
+            False,
+        )
     elif (llm_confidence or 0) < config.understanding_min_confidence():
         final, needs_review, rule, check = keyword_reason, True, RULE_LOW_CONFIDENCE, True
     elif llm_reason == keyword_reason:
         final, needs_review, rule, check = llm_reason, False, RULE_AGREE, False
     elif UNAWARE_REASON in (llm_reason, keyword_reason):
         final, needs_review, rule, check = UNAWARE_REASON, True, RULE_PARENT_UNAWARE, False
-    elif keyword_reason == "OTHER" and (llm_confidence or 0) >= config.understanding_override_confidence():
+    elif (
+        keyword_reason == "OTHER"
+        and (llm_confidence or 0) >= config.understanding_override_confidence()
+    ):
         final, needs_review, rule, check = llm_reason, False, RULE_MODEL_FILLS_GAP, False
     else:
         final, needs_review, rule, check = llm_reason, True, RULE_DISAGREE, True
@@ -87,13 +96,14 @@ def _ms(start):
 
 
 def process_reply(text=None, audio_path=None, language="en", source="twilio"):
+    """Transcribe (audio only), translate, classify and decide the reason for one reply."""
     started = time.perf_counter()
     language = (language or "en").strip().lower()
     result = {
         "original_text": "",
-        "english_literal": "",     # word-for-word machine translation
-        "english_meaning": "",     # what the parent meant (understanding step)
-        "english_text": "",        # best English: meaning if available, else literal
+        "english_literal": "",  # word-for-word machine translation
+        "english_meaning": "",  # what the parent meant (understanding step)
+        "english_text": "",  # best English: meaning if available, else literal
         "language": language,
         "reason": "OTHER",
         "reason_source": "keywords",
@@ -102,7 +112,7 @@ def process_reply(text=None, audio_path=None, language="en", source="twilio"):
         "keyword_reason": "",
         "keyword_needs_review": True,
         "decision_rule": RULE_KEYWORDS_ONLY,
-        "check_answer": False,     # the two classifiers disagree: a person must check
+        "check_answer": False,  # the two classifiers disagree: a person must check
         "llm_reason": "",
         "llm_confidence": None,
         "llm_error": None,
@@ -112,7 +122,13 @@ def process_reply(text=None, audio_path=None, language="en", source="twilio"):
         "engine": "",
         "confidence": None,
         "error": None,
-        "latencies_ms": {"stt": 0.0, "translate": 0.0, "classify": 0.0, "understand": 0.0, "total": 0.0},
+        "latencies_ms": {
+            "stt": 0.0,
+            "translate": 0.0,
+            "classify": 0.0,
+            "understand": 0.0,
+            "total": 0.0,
+        },
     }
 
     try:
@@ -141,7 +157,9 @@ def process_reply(text=None, audio_path=None, language="en", source="twilio"):
         else:
             step = time.perf_counter()
             try:
-                result["english_literal"] = sarvam.translate_to_english(result["original_text"], result["language"])
+                result["english_literal"] = sarvam.translate_to_english(
+                    result["original_text"], result["language"]
+                )
             except sarvam.SarvamError as error:
                 # Keep the Telugu/Hindi text; the classifier falls back to its
                 # native-language keywords and a person checks the result
@@ -155,15 +173,21 @@ def process_reply(text=None, audio_path=None, language="en", source="twilio"):
         reason, matched, needs_review = classify(result["english_literal"], result["original_text"])
         result["latencies_ms"]["classify"] = _ms(step)
         needs_review = needs_review or translation_failed
-        result.update(reason=reason, matched_keywords=matched, needs_review=needs_review,
-                      keyword_reason=reason, keyword_needs_review=needs_review)
+        result.update(
+            reason=reason,
+            matched_keywords=matched,
+            needs_review=needs_review,
+            keyword_reason=reason,
+            keyword_needs_review=needs_review,
+        )
 
         # 4. Understanding step; on any failure the keyword result stays
         if result["original_text"] and config.understanding_enabled():
             step = time.perf_counter()
             try:
-                meaning = understand.understand(result["original_text"], result["language"],
-                                                result["english_literal"])
+                meaning = understand.understand(
+                    result["original_text"], result["language"], result["english_literal"]
+                )
                 result.update(
                     reason_source="llm",
                     english_meaning=meaning["english_meaning"],
@@ -180,9 +204,14 @@ def process_reply(text=None, audio_path=None, language="en", source="twilio"):
 
         # 5. Final reason from both classifiers
         final, needs_review, rule, check = decide_reason(
-            result["keyword_reason"], result["keyword_needs_review"],
-            result["llm_reason"], result["llm_confidence"])
-        result.update(reason=final, needs_review=needs_review, decision_rule=rule, check_answer=check)
+            result["keyword_reason"],
+            result["keyword_needs_review"],
+            result["llm_reason"],
+            result["llm_confidence"],
+        )
+        result.update(
+            reason=final, needs_review=needs_review, decision_rule=rule, check_answer=check
+        )
         # Which classifier the final reason came from
         if rule == RULE_KEYWORDS_ONLY or final != result["llm_reason"]:
             result["reason_source"] = "keywords"

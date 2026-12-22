@@ -7,14 +7,14 @@ from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
-import config
-from classifier import voicemail_phrase
-from main import app
-from services import sheets, store
+from app import config
+from app.main import app
+from app.nlp.classifier import voicemail_phrase
+from app.services import sheets, store
 
 client = TestClient(app)
 COLUMN = {name: i for i, name in enumerate(sheets.WORKSHEET_HEADERS)}
-QUERY = "roll=22A91A1001&subject=Math&section=A&department=CSE&date=2026-07-01"
+QUERY = "roll=00A00A1001&subject=Math&section=A&department=CSE&date=2026-07-01"
 
 
 def reply(call_sid, text, lang="en", confidence=None, translation=None):
@@ -24,8 +24,10 @@ def reply(call_sid, text, lang="en", confidence=None, translation=None):
     if confidence is not None:
         form["Confidence"] = confidence
     sheet = MagicMock()
-    with patch("services.sheets.create_daily_sheet", return_value=sheet), \
-            patch("services.sarvam.translate_to_english", return_value=translation or text):
+    with (
+        patch("app.services.sheets.create_daily_sheet", return_value=sheet),
+        patch("app.services.sarvam.translate_to_english", return_value=translation or text),
+    ):
         response = client.post(f"/gather-action?{QUERY}&lang={lang}", data=form)
     assert response.status_code == 200
     return sheet.append_row.call_args[0][0]
@@ -43,7 +45,7 @@ class TestTeluguTwiml(unittest.TestCase):
         self.assertIn('voice="Google.te-IN-Standard-C"', xml)
 
     def test_fallback_speaks_telugu_lines_in_english_but_listens_in_telugu(self):
-        with patch("prompts.SPEAK_TELUGU_LINES_IN_ENGLISH", True):
+        with patch("app.nlp.prompts.SPEAK_TELUGU_LINES_IN_ENGLISH", True):
             xml = client.get(f"/twiml-gather?{QUERY}&lang=te").text
         self.assertNotIn("te-IN-Standard", xml)
         self.assertIn("Your child was absent today.", xml)
@@ -51,7 +53,9 @@ class TestTeluguTwiml(unittest.TestCase):
         self.assertIn('language="te-IN"', gather)
 
     def test_hindi_and_english_unchanged(self):
-        self.assertIn('speechModel="googlev2_telephony"', client.get(f"/twiml-gather?{QUERY}&lang=hi").text)
+        self.assertIn(
+            'speechModel="googlev2_telephony"', client.get(f"/twiml-gather?{QUERY}&lang=hi").text
+        )
         self.assertNotIn("speechModel", client.get(f"/twiml-gather?{QUERY}&lang=en").text)
 
 
@@ -79,18 +83,32 @@ class TestCheckAnswer(unittest.TestCase):
 
     def test_thresholds(self):
         # Exactly at the limits is fine; a missing Confidence only uses the word rule
-        self.assertEqual(reply("CA_CHK_4", "he has fever", confidence="0.5")[COLUMN["call_status"]], "completed")
+        self.assertEqual(
+            reply("CA_CHK_4", "he has fever", confidence="0.5")[COLUMN["call_status"]], "completed"
+        )
         self.assertEqual(reply("CA_CHK_5", "he has fever")[COLUMN["call_status"]], "completed")
-        self.assertEqual(reply("CA_CHK_6", "fever", confidence="")[COLUMN["call_status"]], "CHECK_ANSWER")
+        self.assertEqual(
+            reply("CA_CHK_6", "fever", confidence="")[COLUMN["call_status"]], "CHECK_ANSWER"
+        )
 
     def test_thresholds_come_from_config(self):
-        self.assertEqual((config.check_answer_min_words(), config.check_answer_min_confidence()), (3, 0.5))
-        with patch.dict("os.environ", {"CHECK_ANSWER_MIN_WORDS": "1", "CHECK_ANSWER_MIN_CONFIDENCE": "0.2"}):
-            self.assertEqual(reply("CA_CHK_7", "fever", confidence="0.3")[COLUMN["call_status"]], "completed")
-            self.assertEqual(reply("CA_CHK_8", "fever", confidence="0.1")[COLUMN["call_status"]], "CHECK_ANSWER")
+        self.assertEqual(
+            (config.check_answer_min_words(), config.check_answer_min_confidence()), (3, 0.5)
+        )
+        with patch.dict(
+            "os.environ", {"CHECK_ANSWER_MIN_WORDS": "1", "CHECK_ANSWER_MIN_CONFIDENCE": "0.2"}
+        ):
+            self.assertEqual(
+                reply("CA_CHK_7", "fever", confidence="0.3")[COLUMN["call_status"]], "completed"
+            )
+            self.assertEqual(
+                reply("CA_CHK_8", "fever", confidence="0.1")[COLUMN["call_status"]], "CHECK_ANSWER"
+            )
 
     def test_short_telugu_answer(self):
-        row = reply("CA_CHK_9", "జ్వరం వచ్చింది", lang="te", confidence="0.8", translation="Got fever")
+        row = reply(
+            "CA_CHK_9", "జ్వరం వచ్చింది", lang="te", confidence="0.8", translation="Got fever"
+        )
         self.assertEqual(row[COLUMN["call_status"]], "CHECK_ANSWER")
         self.assertEqual(row[COLUMN["reason"]], "SICK")
 
@@ -136,8 +154,13 @@ class TestNetworkAnnouncements(unittest.TestCase):
 
     def test_hindi_announcement_saved_as_voicemail(self):
         text = "आप जिस नंबर पर कॉल कर रहे हैं वह अभी उत्तर नहीं दे रहे हैं"
-        row = reply("CA_ANN_HI", text, lang="hi", confidence="0.9",
-                    translation="The number you are calling is not answering right now")
+        row = reply(
+            "CA_ANN_HI",
+            text,
+            lang="hi",
+            confidence="0.9",
+            translation="The number you are calling is not answering right now",
+        )
         self.assertEqual(row[COLUMN["call_status"]], "VOICEMAIL")
         self.assertEqual(row[COLUMN["reason"]], "NO_RESPONSE")
         self.assertEqual(row[COLUMN["needs_review"]], "TRUE")
@@ -148,16 +171,18 @@ class TestDashboardHighlight(unittest.TestCase):
     def test_check_answer_rows_are_highlighted(self):
         script = (config.PROJECT_DIR / "frontend" / "script.js").read_text(encoding="utf-8")
         style = (config.PROJECT_DIR / "frontend" / "style.css").read_text(encoding="utf-8")
-        self.assertIn('row.call_status === "CHECK_ANSWER"', script)       # transcripts view
-        self.assertIn('row.status === "Check answer"', script)            # live status table
+        self.assertIn('row.call_status === "CHECK_ANSWER"', script)  # transcripts view
+        self.assertIn('row.status === "Check answer"', script)  # live status table
         self.assertIn(".data-table tr.check-answer td", style)
 
     def test_live_status_reports_check_answer(self):
-        store.record_call_started("CA_CHK_LIVE2", "2026-07-01", "22A91A1002", "Math", "A", "CSE", "t@x", "en")
+        store.record_call_started(
+            "CA_CHK_LIVE2", "2026-07-01", "00A00A1002", "Math", "A", "CSE", "t@x", "en"
+        )
         reply("CA_CHK_LIVE2", "ok", confidence="0.9")
         results = store.results_for("t@x", "2026-07-01")
-        self.assertEqual(results["22A91A1002"]["status"], "Check answer")
-        self.assertTrue(results["22A91A1002"]["needs_review"])
+        self.assertEqual(results["00A00A1002"]["status"], "Check answer")
+        self.assertTrue(results["00A00A1002"]["needs_review"])
 
 
 if __name__ == "__main__":

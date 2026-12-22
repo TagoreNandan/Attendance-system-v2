@@ -10,7 +10,7 @@ from functools import lru_cache
 
 import gspread
 
-import config
+from app import config
 
 logger = logging.getLogger(__name__)
 
@@ -18,13 +18,26 @@ logger = logging.getLogger(__name__)
 # the rest are appended so older sheets keep working.
 OLD_HEADERS = ["roll", "subject", "section", "department", "reason", "transcript"]
 WORKSHEET_HEADERS = OLD_HEADERS + [
-    "time", "call_sid", "call_status", "language", "original_transcript",
-    "english_text", "needs_review", "source", "confidence",
+    "time",
+    "call_sid",
+    "call_status",
+    "language",
+    "original_transcript",
+    "english_text",
+    "needs_review",
+    "source",
+    "confidence",
     # Understanding step. english_text = english_meaning when available,
     # otherwise the literal translation
-    "english_literal", "english_meaning", "reason_source", "key_phrase", "likely_misheard",
+    "english_literal",
+    "english_meaning",
+    "reason_source",
+    "key_phrase",
+    "likely_misheard",
     # How the final reason (the "reason" column) was chosen; see pipeline.decide_reason
-    "keyword_reason", "llm_reason", "decision_rule",
+    "keyword_reason",
+    "llm_reason",
+    "decision_rule",
 ]
 
 ROSTER_REQUIRED = ["roll", "phone", "department", "section", "year"]
@@ -37,11 +50,11 @@ _worksheet_lock = threading.Lock()
 
 
 class SheetsConfigError(RuntimeError):
-    pass
+    """A Google Sheets setting is missing from .env."""
 
 
 class RosterError(RuntimeError):
-    pass
+    """The roster sheet is empty or missing required columns."""
 
 
 def _required_env(name):
@@ -69,11 +82,14 @@ def _attendance_spreadsheet():
     spreadsheet = get_client().open_by_key(_required_env("ATTENDANCE_SHEET_ID"))
     expected_title = config.env("ATTENDANCE_SHEET_TITLE")
     if expected_title and spreadsheet.title != expected_title:
-        logger.warning("ATTENDANCE_SHEET_ID opens %r, expected %r", spreadsheet.title, expected_title)
+        logger.warning(
+            "ATTENDANCE_SHEET_ID opens %r, expected %r", spreadsheet.title, expected_title
+        )
     return spreadsheet
 
 
 # ---------- ROSTER ----------
+
 
 def normalise_language(value):
     """Roster value -> en/te/hi/auto. Accepts "Telugu", "HINDI", ... too.
@@ -84,6 +100,7 @@ def normalise_language(value):
 
 
 def normalise_roll(value):
+    """Roll number trimmed and upper-cased."""
     return str(value or "").strip().upper()
 
 
@@ -118,7 +135,9 @@ def load_roster():
 
 # ---------- DAILY WORKSHEETS ----------
 
+
 def sheet_name_for(date, department, subject, section):
+    """Daily worksheet title, e.g. 2026-01-15_CSE_Math_A."""
     return f"{date}_{department}_{subject}_{section}"
 
 
@@ -139,7 +158,7 @@ def _upgrade_headers(ws):
     header = _clean_header(ws.row_values(1))
     if header == WORKSHEET_HEADERS:
         return
-    if header != WORKSHEET_HEADERS[:len(header)]:
+    if header != WORKSHEET_HEADERS[: len(header)]:
         logger.warning("Worksheet %s has unexpected headers %s; leaving them", ws.title, header)
         return
     if ws.col_count < len(WORKSHEET_HEADERS):
@@ -185,6 +204,7 @@ def append_row(sheet_name, row):
 
 
 def list_all_sheets():
+    """Titles of all worksheets in the attendance spreadsheet."""
     return [{"title": ws.title} for ws in _attendance_spreadsheet().worksheets()]
 
 
@@ -210,8 +230,10 @@ def get_sheet_data(title):
     for row in rows[1:]:
         if not any(str(cell).strip() for cell in row):
             continue  # skip empty rows
-        records.append({
-            name: (row[columns[name]] if name in columns and columns[name] < len(row) else "")
-            for name in WORKSHEET_HEADERS
-        })
+        records.append(
+            {
+                name: (row[columns[name]] if name in columns and columns[name] < len(row) else "")
+                for name in WORKSHEET_HEADERS
+            }
+        )
     return records

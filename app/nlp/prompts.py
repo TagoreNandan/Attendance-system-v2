@@ -14,7 +14,7 @@ VOICE_HINDI = "Google.hi-IN-Neural2-A"
 
 # Read the roll number letter by letter with SSML <say-as interpret-as="characters">.
 # Twilio's docs do not confirm this tag for every Google voice, so it is off:
-# the roll number is then read in short groups ("23 E 51 A 05 17"), which
+# the roll number is then read in short groups ("00 E 00 A 05 17"), which
 # works with every voice. Switch on only after hearing it on a test call.
 SPELL_ROLL_WITH_SSML = False
 
@@ -26,7 +26,11 @@ SPEAK_TELUGU_LINES_IN_ENGLISH = False
 # Opening lines, kept short so the parent can answer within about 5 seconds.
 # English: one sentence that also asks the question. Telugu/Hindi: a short
 # English intro, then the question in the parent's language.
-OPENING_ENGLISH = "Hello, this is " + COLLEGE_NAME + ". Roll number {roll} was absent today. Please tell us the reason."
+OPENING_ENGLISH = (
+    "Hello, this is "
+    + COLLEGE_NAME
+    + ". Roll number {roll} was absent today. Please tell us the reason."
+)
 INTRO_SHORT = "Hello, this is " + COLLEGE_NAME + ", about roll number {roll}."
 
 # Per language: <Say> voice and language code, and each line of the call
@@ -62,7 +66,7 @@ PROMPTS = {
 
 
 def roll_for_speech(roll):
-    """"23E51A0517" -> "23 E 51 A 05 17": digits in pairs, letters on their own.
+    """ "00E00A0517" -> "00 E 00 A 05 17": digits in pairs, letters on their own.
 
     Short groups are read quickly but still clearly, without a pause after
     every single digit.
@@ -70,7 +74,7 @@ def roll_for_speech(roll):
     groups = []
     for run in re.findall(r"\d+|[A-Za-z]+", str(roll)):
         if run.isdigit():
-            groups.extend(run[i:i + 2] for i in range(0, len(run), 2))
+            groups.extend(run[i : i + 2] for i in range(0, len(run), 2))
         else:
             groups.extend(run.upper())
     return " ".join(groups)
@@ -85,8 +89,11 @@ def _say_with_roll(target, template, roll):
         say.say_as(str(roll), interpret_as="characters")
         say.append(after)
     else:
-        target.say(before + roll_for_speech(roll) + after,
-                   voice=english["voice"], language=english["say_language"])
+        target.say(
+            before + roll_for_speech(roll) + after,
+            voice=english["voice"],
+            language=english["say_language"],
+        )
 
 
 def add_opening(target, language, roll):

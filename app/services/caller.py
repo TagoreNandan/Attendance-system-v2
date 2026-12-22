@@ -12,7 +12,7 @@ import threading
 
 import requests
 
-import config
+from app import config
 
 logger = logging.getLogger(__name__)
 
@@ -35,11 +35,12 @@ TRIAL = "To, From, Url, StatusCallback"
 MINIMAL = "To, From, Url"
 
 _state_lock = threading.Lock()
-_use_minimal = False      # set after Twilio refused the trial set
-_logged_set = None        # parameter set already reported in the log
+_use_minimal = False  # set after Twilio refused the trial set
+_logged_set = None  # parameter set already reported in the log
 
 
 def trial_mode():
+    """True for a Twilio trial account (TWILIO_TRIAL_MODE, default true)."""
     return config.env_flag("TWILIO_TRIAL_MODE", default=True)
 
 
@@ -54,21 +55,25 @@ def _parameters(parameter_set, to, from_number, call_url, status_url):
         # Tells us how the call ended (no-answer, busy, failed, completed, ...)
         data["StatusCallback"] = status_url
     if parameter_set == FULL:
-        data.update({
-            "StatusCallbackMethod": "POST",
-            "Timeout": RING_TIMEOUT_SECONDS,
-            # So a voicemail greeting is not saved as the parent's answer
-            "MachineDetection": MACHINE_DETECTION,
-            "MachineDetectionTimeout": MACHINE_DETECTION_TIMEOUT_SECONDS,
-        })
+        data.update(
+            {
+                "StatusCallbackMethod": "POST",
+                "Timeout": RING_TIMEOUT_SECONDS,
+                # So a voicemail greeting is not saved as the parent's answer
+                "MachineDetection": MACHINE_DETECTION,
+                "MachineDetectionTimeout": MACHINE_DETECTION_TIMEOUT_SECONDS,
+            }
+        )
     return data
 
 
 def _send(sid, token, data):
     """POST to Twilio. Returns (status_code, body); raises on network/JSON errors."""
     response = requests.post(
-        TWILIO_CALLS_URL.format(sid=sid), data=data,
-        auth=(sid, token), timeout=REQUEST_TIMEOUT_SECONDS,
+        TWILIO_CALLS_URL.format(sid=sid),
+        data=data,
+        auth=(sid, token),
+        timeout=REQUEST_TIMEOUT_SECONDS,
     )
     return response.status_code, response.json()
 
@@ -99,14 +104,28 @@ def place_call(to, roll, subject, section, department, date, language="en"):
     from_number = config.env("TWILIO_FROM")
     base_url = config.base_url()
     if not (sid and token and from_number and base_url):
-        return {"sid": None, "error": "Twilio settings missing in .env (TWILIO_SID, TWILIO_TOKEN, TWILIO_FROM, BASE_URL)"}
+        return {
+            "sid": None,
+            "error": "Twilio settings missing in .env (TWILIO_SID, TWILIO_TOKEN, TWILIO_FROM, BASE_URL)",
+        }
     if config.uses_secret_url() and not config.webhook_secret():
-        return {"sid": None, "error": "WEBHOOK_SECRET is not set in .env (needed for WEBHOOK_PROTECTION)"}
+        return {
+            "sid": None,
+            "error": "WEBHOOK_SECRET is not set in .env (needed for WEBHOOK_PROTECTION)",
+        }
     # Includes /hooks/<secret> when the secret-URL protection is on
     base_url = config.webhook_base_url()
 
-    query = config.query_string({"roll": roll, "subject": subject, "section": section,
-                                 "department": department, "date": date, "lang": language})
+    query = config.query_string(
+        {
+            "roll": roll,
+            "subject": subject,
+            "section": section,
+            "department": department,
+            "date": date,
+            "lang": language,
+        }
+    )
     call_url = f"{base_url}/twiml-gather?{query}"
     status_url = f"{base_url}/call-status?{query}"
 
@@ -116,11 +135,17 @@ def place_call(to, roll, subject, section, department, date, language="en"):
         parameter_set = MINIMAL if _use_minimal else TRIAL
 
     try:
-        status_code, body = _send(sid, token, _parameters(parameter_set, to, from_number, call_url, status_url))
+        status_code, body = _send(
+            sid, token, _parameters(parameter_set, to, from_number, call_url, status_url)
+        )
         if parameter_set == TRIAL and _is_trial_parameter_error(status_code, body):
-            logger.warning("Twilio refused StatusCallback on this trial account; retrying with %s", MINIMAL)
+            logger.warning(
+                "Twilio refused StatusCallback on this trial account; retrying with %s", MINIMAL
+            )
             parameter_set = MINIMAL
-            status_code, body = _send(sid, token, _parameters(MINIMAL, to, from_number, call_url, status_url))
+            status_code, body = _send(
+                sid, token, _parameters(MINIMAL, to, from_number, call_url, status_url)
+            )
             if status_code < 400:
                 with _state_lock:
                     _use_minimal = True  # skip the refused set for the next calls

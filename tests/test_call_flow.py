@@ -8,14 +8,14 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 from twilio.request_validator import RequestValidator
 
-import call_routes
-import prompts
-from main import app
-from services import sheets, store
+from app.main import app
+from app.nlp import prompts
+from app.routes import calls
+from app.services import sheets, store
 
 client = TestClient(app)
 COLUMN = {name: i for i, name in enumerate(sheets.WORKSHEET_HEADERS)}
-QUERY = "roll=22A91A0501&subject=Math&section=A&department=CSE&date=2026-04-01"
+QUERY = "roll=00A00A0501&subject=Math&section=A&department=CSE&date=2026-04-01"
 
 
 class SheetMock:
@@ -24,7 +24,7 @@ class SheetMock:
     def __enter__(self):
         sheets._worksheet_cache.clear()
         self.sheet = MagicMock()
-        self.patcher = patch("services.sheets.create_daily_sheet", return_value=self.sheet)
+        self.patcher = patch("app.services.sheets.create_daily_sheet", return_value=self.sheet)
         self.patcher.start()
         return self
 
@@ -36,7 +36,7 @@ class SheetMock:
         return [c[0][0] for c in self.sheet.append_row.call_args_list]
 
 
-def start_call(call_sid, language="en", roll="22A91A0501"):
+def start_call(call_sid, language="en", roll="00A00A0501"):
     store.record_call_started(call_sid, "2026-04-01", roll, "Math", "A", "CSE", "t@x", language)
 
 
@@ -55,7 +55,7 @@ class TestTwimlPerLanguage(unittest.TestCase):
         # Default: no language attribute (Twilio's en-US), like the first working version
         self.assertNotIn("language=", self.gather_tag(xml))
         self.assertIn('speechTimeout="4"', xml)
-        self.assertNotIn("speechTimeout=\"auto\"", xml)
+        self.assertNotIn('speechTimeout="auto"', xml)
         self.assertNotIn("maxSpeechTime", xml)  # not a <Gather> attribute
         self.assertNotIn("speechModel", xml)
         self.assertIn("was absent today. Please tell us the reason.", xml)
@@ -81,16 +81,23 @@ class TestTwimlPerLanguage(unittest.TestCase):
         self.assertIn("आपका बच्चा आज कॉलेज नहीं आया। कृपया इसका कारण बताइए।", xml)
 
     def test_opening_is_short_and_inside_the_gather(self):
-        english = ("Hello, this is HITAM college. Roll number 22 A 91 A 05 01 was absent today. "
-                   "Please tell us the reason.")
+        english = (
+            "Hello, this is HITAM college. Roll number 00 A 00 A 05 01 was absent today. "
+            "Please tell us the reason."
+        )
         xml = self.get("en")
         self.assertIn(f'<Say language="en-IN" voice="{prompts.VOICE_ENGLISH}">{english}</Say>', xml)
         self.assertLess(xml.index("<Gather"), xml.index(english))  # parent can answer during it
 
-        short_intro = "Hello, this is HITAM college, about roll number 22 A 91 A 05 01."
-        for lang, question in (("te", "మీ పిల్లలు ఈ రోజు కళాశాలకు రాలేదు."), ("hi", "आपका बच्चा आज कॉलेज नहीं आया।")):
+        short_intro = "Hello, this is HITAM college, about roll number 00 A 00 A 05 01."
+        for lang, question in (
+            ("te", "మీ పిల్లలు ఈ రోజు కళాశాలకు రాలేదు."),
+            ("hi", "आपका बच्चा आज कॉलेज नहीं आया।"),
+        ):
             xml = self.get(lang)
-            self.assertIn(f'<Say language="en-IN" voice="{prompts.VOICE_ENGLISH}">{short_intro}</Say>', xml)
+            self.assertIn(
+                f'<Say language="en-IN" voice="{prompts.VOICE_ENGLISH}">{short_intro}</Say>', xml
+            )
             self.assertLess(xml.index("<Gather"), xml.index(short_intro))
             self.assertLess(xml.index(short_intro), xml.index(question))
 
@@ -115,22 +122,32 @@ class TestTwimlPerLanguage(unittest.TestCase):
         self.assertIn("was absent today. Please tell us the reason.", xml)
 
     def test_effective_language(self):
-        self.assertEqual(call_routes.effective_language("te"), "te")
-        self.assertEqual(call_routes.effective_language("ask"), "en")
-        self.assertEqual(call_routes.effective_language("auto"), "en")
-        self.assertEqual(call_routes.effective_language(None), "en")
+        self.assertEqual(calls.effective_language("te"), "te")
+        self.assertEqual(calls.effective_language("ask"), "en")
+        self.assertEqual(calls.effective_language("auto"), "en")
+        self.assertEqual(calls.effective_language(None), "en")
         with patch.dict("os.environ", {"RECORDING_ENABLED": "true"}):
-            self.assertEqual(call_routes.effective_language("auto"), "auto")
+            self.assertEqual(calls.effective_language("auto"), "auto")
 
 
 class TestReplies(unittest.TestCase):
 
     def test_telugu_reply_is_translated_and_stored(self):
         start_call("CA_TE_REPLY", "te")
-        with SheetMock() as sheet, \
-                patch("services.sarvam.translate_to_english", return_value="Our son has fever") as translate:
-            response = client.post(f"/gather-action?{QUERY}&lang=te&attempt=1", data={
-                "CallSid": "CA_TE_REPLY", "SpeechResult": "మా అబ్బాయికి జ్వరం వచ్చింది", "Confidence": "0.87"})
+        with (
+            SheetMock() as sheet,
+            patch(
+                "app.services.sarvam.translate_to_english", return_value="Our son has fever"
+            ) as translate,
+        ):
+            response = client.post(
+                f"/gather-action?{QUERY}&lang=te&attempt=1",
+                data={
+                    "CallSid": "CA_TE_REPLY",
+                    "SpeechResult": "మా అబ్బాయికి జ్వరం వచ్చింది",
+                    "Confidence": "0.87",
+                },
+            )
 
         self.assertIn("ధన్యవాదాలు, మీ సమాధానం నమోదు చేయబడింది.", response.text)
         self.assertIn("<Hangup", response.text)
@@ -145,12 +162,19 @@ class TestReplies(unittest.TestCase):
         self.assertEqual(store.get_call("CA_TE_REPLY")["status"], "Completed")
 
     def test_hindi_translation_failure_uses_hindi_keywords(self):
-        from services.sarvam import SarvamError
+        from app.services.sarvam import SarvamError
+
         start_call("CA_HI_FAIL", "hi")
-        with SheetMock() as sheet, \
-                patch("services.sarvam.translate_to_english", side_effect=SarvamError("no credits")):
-            response = client.post(f"/gather-action?{QUERY}&lang=hi", data={
-                "CallSid": "CA_HI_FAIL", "SpeechResult": "घर में शादी है"})
+        with (
+            SheetMock() as sheet,
+            patch(
+                "app.services.sarvam.translate_to_english", side_effect=SarvamError("no credits")
+            ),
+        ):
+            response = client.post(
+                f"/gather-action?{QUERY}&lang=hi",
+                data={"CallSid": "CA_HI_FAIL", "SpeechResult": "घर में शादी है"},
+            )
 
         self.assertIn("धन्यवाद", response.text)
         row = sheet.rows[0]
@@ -159,8 +183,11 @@ class TestReplies(unittest.TestCase):
         self.assertEqual(row[COLUMN["needs_review"]], "TRUE")
 
     def test_english_reply_does_not_use_sarvam(self):
-        with SheetMock(), patch("services.sarvam.translate_to_english") as translate:
-            client.post(f"/gather-action?{QUERY}&lang=en", data={"CallSid": "CA_EN_1", "SpeechResult": "he has fever"})
+        with SheetMock(), patch("app.services.sarvam.translate_to_english") as translate:
+            client.post(
+                f"/gather-action?{QUERY}&lang=en",
+                data={"CallSid": "CA_EN_1", "SpeechResult": "he has fever"},
+            )
         translate.assert_not_called()
 
 
@@ -169,8 +196,10 @@ class TestEmptySpeech(unittest.TestCase):
     def test_reask_once_then_no_speech_row(self):
         start_call("CA_SILENT", "te")
         with SheetMock() as sheet:
-            first = client.post(f"/gather-action?{QUERY}&lang=te&attempt=1",
-                                data={"CallSid": "CA_SILENT", "SpeechResult": ""})
+            first = client.post(
+                f"/gather-action?{QUERY}&lang=te&attempt=1",
+                data={"CallSid": "CA_SILENT", "SpeechResult": ""},
+            )
             # Asked again, in Telugu, as attempt 2
             self.assertIn("క్షమించండి, మాకు వినిపించలేదు.", first.text)
             self.assertIn("attempt=2", first.text)
@@ -178,13 +207,17 @@ class TestEmptySpeech(unittest.TestCase):
             self.assertEqual(sheet.rows, [])
             self.assertEqual(store.get_call("CA_SILENT")["status"], "Calling")
 
-            second = client.post(f"/gather-action?{QUERY}&lang=te&attempt=2",
-                                 data={"CallSid": "CA_SILENT"})
+            second = client.post(
+                f"/gather-action?{QUERY}&lang=te&attempt=2", data={"CallSid": "CA_SILENT"}
+            )
             self.assertIn("మాకు సమాధానం రాలేదు.", second.text)
             self.assertIn("<Hangup", second.text)
 
             # The call then ends; no second row is written
-            client.post(f"/call-status?{QUERY}&lang=te", data={"CallSid": "CA_SILENT", "CallStatus": "completed"})
+            client.post(
+                f"/call-status?{QUERY}&lang=te",
+                data={"CallSid": "CA_SILENT", "CallStatus": "completed"},
+            )
 
         self.assertEqual(len(sheet.rows), 1)
         row = sheet.rows[0]
@@ -198,11 +231,17 @@ class TestEmptySpeech(unittest.TestCase):
 class TestStatusCallbacks(unittest.TestCase):
 
     def post_status(self, call_sid, status):
-        return client.post(f"/call-status?{QUERY}&lang=en", data={"CallSid": call_sid, "CallStatus": status})
+        return client.post(
+            f"/call-status?{QUERY}&lang=en", data={"CallSid": call_sid, "CallStatus": status}
+        )
 
     def test_unanswered_statuses_write_a_row(self):
-        for status, label in (("no-answer", "No answer"), ("busy", "Busy"),
-                              ("failed", "Failed"), ("canceled", "Canceled")):
+        for status, label in (
+            ("no-answer", "No answer"),
+            ("busy", "Busy"),
+            ("failed", "Failed"),
+            ("canceled", "Canceled"),
+        ):
             call_sid = f"CA_STATUS_{status}"
             start_call(call_sid, roll=f"R{status.upper()}")
             with SheetMock() as sheet:
@@ -218,8 +257,10 @@ class TestStatusCallbacks(unittest.TestCase):
     def test_status_after_reply_writes_nothing(self):
         start_call("CA_STATUS_REPLIED")
         with SheetMock() as sheet:
-            client.post(f"/gather-action?{QUERY}&lang=en",
-                        data={"CallSid": "CA_STATUS_REPLIED", "SpeechResult": "He has fever"})
+            client.post(
+                f"/gather-action?{QUERY}&lang=en",
+                data={"CallSid": "CA_STATUS_REPLIED", "SpeechResult": "He has fever"},
+            )
             self.post_status("CA_STATUS_REPLIED", "completed")
         self.assertEqual(len(sheet.rows), 1)
         self.assertEqual(sheet.rows[0][COLUMN["reason"]], "SICK")
@@ -251,14 +292,27 @@ class TestRecording(unittest.TestCase):
     def test_recorded_reply_is_downloaded_and_processed(self):
         start_call("CA_REC/../1", "auto")
         download = MagicMock(status_code=200, content=b"RIFF fake wav")
-        stt = {"transcript": "మేము ఊరికి వెళ్ళాము", "language_code": "te-IN", "language_probability": 0.95}
-        with SheetMock() as sheet, \
-                patch("services.recordings.requests.get", return_value=download) as get, \
-                patch("services.sarvam.speech_to_text", return_value=stt) as speech, \
-                patch("services.sarvam.translate_to_english", return_value="We went to our village"):
-            response = client.post(f"/recording-action?{QUERY}", data={
-                "CallSid": "CA_REC/../1", "RecordingUrl": "https://api.twilio.com/rec/RE1",
-                "RecordingDuration": "7"})
+        stt = {
+            "transcript": "మేము ఊరికి వెళ్ళాము",
+            "language_code": "te-IN",
+            "language_probability": 0.95,
+        }
+        with (
+            SheetMock() as sheet,
+            patch("app.services.recordings.requests.get", return_value=download) as get,
+            patch("app.services.sarvam.speech_to_text", return_value=stt) as speech,
+            patch(
+                "app.services.sarvam.translate_to_english", return_value="We went to our village"
+            ),
+        ):
+            response = client.post(
+                f"/recording-action?{QUERY}",
+                data={
+                    "CallSid": "CA_REC/../1",
+                    "RecordingUrl": "https://api.twilio.com/rec/RE1",
+                    "RecordingDuration": "7",
+                },
+            )
 
         self.assertIn(prompts.PROMPTS["en"]["closing"], response.text)
         url, kwargs = get.call_args[0][0], get.call_args[1]
@@ -268,7 +322,7 @@ class TestRecording(unittest.TestCase):
 
         audio_path = speech.call_args[0][0]
         self.assertEqual(audio_path.name, "CA_REC____1.wav")  # unique and safe per CallSid
-        self.assertEqual(speech.call_args[0][1], "unknown")   # Sarvam detects the language
+        self.assertEqual(speech.call_args[0][1], "unknown")  # Sarvam detects the language
 
         row = sheet.rows[0]
         self.assertEqual(row[COLUMN["reason"]], "TRAVEL")
@@ -277,19 +331,24 @@ class TestRecording(unittest.TestCase):
         self.assertEqual(row[COLUMN["english_text"]], "We went to our village")
 
     def test_recording_download_retries_while_not_ready(self):
-        from services import recordings
+        from app.services import recordings
+
         not_ready = MagicMock(status_code=404)
         ready = MagicMock(status_code=200, content=b"wav")
-        with patch("services.recordings.requests.get", side_effect=[not_ready, ready]) as get:
-            path = recordings.download_recording("https://api.twilio.com/rec/RE2", "CA_REC_2", sleep=lambda s: None)
+        with patch("app.services.recordings.requests.get", side_effect=[not_ready, ready]) as get:
+            path = recordings.download_recording(
+                "https://api.twilio.com/rec/RE2", "CA_REC_2", sleep=lambda s: None
+            )
         self.assertEqual(get.call_count, 2)
         self.assertEqual(path.read_bytes(), b"wav")
 
     def test_empty_recording_is_no_speech(self):
         start_call("CA_REC_EMPTY", "auto")
         with SheetMock() as sheet:
-            client.post(f"/recording-action?{QUERY}",
-                        data={"CallSid": "CA_REC_EMPTY", "RecordingUrl": "", "RecordingDuration": "0"})
+            client.post(
+                f"/recording-action?{QUERY}",
+                data={"CallSid": "CA_REC_EMPTY", "RecordingUrl": "", "RecordingDuration": "0"},
+            )
         self.assertEqual(sheet.rows[0][COLUMN["call_status"]], "NO_SPEECH")
 
 
@@ -304,9 +363,17 @@ class TestSignaturesOnNewRoutes(unittest.TestCase):
     def test_signed_status_callback_accepted(self):
         path = f"/call-status?{QUERY}&lang=en"
         params = {"CallSid": "CA_SIGNED_STATUS", "CallStatus": "ringing"}
-        signature = RequestValidator("sig-token").compute_signature("https://example.test" + path, params)
-        with patch.dict("os.environ", {"VALIDATE_TWILIO_SIGNATURE": "true", "WEBHOOK_PROTECTION": "signature",
-                                       "TWILIO_TOKEN": "sig-token"}):
+        signature = RequestValidator("sig-token").compute_signature(
+            "https://example.test" + path, params
+        )
+        with patch.dict(
+            "os.environ",
+            {
+                "VALIDATE_TWILIO_SIGNATURE": "true",
+                "WEBHOOK_PROTECTION": "signature",
+                "TWILIO_TOKEN": "sig-token",
+            },
+        ):
             response = client.post(path, data=params, headers={"X-Twilio-Signature": signature})
         self.assertEqual(response.status_code, 204)
 

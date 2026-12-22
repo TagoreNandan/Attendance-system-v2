@@ -17,8 +17,16 @@ Rules:
 
 import re
 
-from keywords import (ABSENCE_REASONS, CONTACT_REASONS, ENGLISH_KEYWORDS, INDIC_KEYWORDS,
-                      UNAWARE_GENERIC, UNAWARE_REASON, UNAWARE_SPECIFIC, VOICEMAIL_PHRASES)
+from app.nlp.keywords import (
+    ABSENCE_REASONS,
+    CONTACT_REASONS,
+    ENGLISH_KEYWORDS,
+    INDIC_KEYWORDS,
+    UNAWARE_GENERIC,
+    UNAWARE_REASON,
+    UNAWARE_SPECIFIC,
+    VOICEMAIL_PHRASES,
+)
 
 # Telugu and Devanagari letters and vowel signs, so a keyword is not matched
 # in the middle of a word in those scripts
@@ -76,6 +84,7 @@ def _score(compiled_table, texts):
 
 
 def classify(english_text, original_text=None):
+    """Classify a reply. Returns (reason, matched_keywords, needs_review); see the module docstring."""
     texts = [_normalise(english_text)]
     if original_text and original_text != english_text:
         texts.append(_normalise(original_text))
@@ -118,8 +127,3 @@ def voicemail_phrase(*texts):
         if any(pattern.search(text) for text in cleaned):
             return phrase
     return None
-
-
-def detect_reason(text):
-    """Old single-value helper, kept for the legacy routes."""
-    return classify(text)[0]

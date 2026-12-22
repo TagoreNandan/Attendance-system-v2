@@ -3,15 +3,15 @@ from unittest.mock import MagicMock, patch
 
 import gspread
 
-from services import sheets, store
+from app.services import sheets, store
 
 ROSTER_ROWS = [
     ["Roll", "student_name", "phone", "department", "section", "year", "language"],
-    ["22a91a0501", "Asha", "919000000001", "CSE", "A", "3", "te"],
-    ["22A91A0502", "Ravi", "919000000002", "CSE", "A", "3", ""],
-    ["22A91A0503", "Meena", "919000000003", "CSE", "A", "3", "HI "],
-    ["22A91A0504", "Arjun", "919000000004", "CSE", "A", "3", "french"],
-    ["22A91A0505", "Sita", "", "CSE", "A", "3", "auto"],
+    ["00a00a0501", "Asha", "910000000001", "CSE", "A", "3", "te"],
+    ["00A00A0502", "Ravi", "910000000002", "CSE", "A", "3", ""],
+    ["00A00A0503", "Meena", "910000000003", "CSE", "A", "3", "HI "],
+    ["00A00A0504", "Arjun", "910000000004", "CSE", "A", "3", "french"],
+    ["00A00A0505", "Sita", "", "CSE", "A", "3", "auto"],
     ["", "", "", "", "", "", ""],
 ]
 
@@ -25,38 +25,60 @@ def spreadsheet_with_rows(rows):
 class TestRoster(unittest.TestCase):
 
     def test_roster_normalises_rolls_and_languages(self):
-        with patch("services.sheets._master_spreadsheet", return_value=spreadsheet_with_rows(ROSTER_ROWS)):
+        with patch(
+            "app.services.sheets._master_spreadsheet",
+            return_value=spreadsheet_with_rows(ROSTER_ROWS),
+        ):
             roster = sheets.load_roster()
 
-        self.assertEqual(set(roster), {"22A91A0501", "22A91A0502", "22A91A0503", "22A91A0504", "22A91A0505"})
-        self.assertEqual(roster["22A91A0501"]["language"], "te")
-        self.assertEqual(roster["22A91A0502"]["language"], "en")   # blank -> en
-        self.assertEqual(roster["22A91A0503"]["language"], "hi")   # case/space
-        self.assertEqual(roster["22A91A0504"]["language"], "en")   # unknown -> en
-        self.assertEqual(roster["22A91A0505"]["language"], "auto")
-        self.assertEqual(roster["22A91A0501"]["student_name"], "Asha")
+        self.assertEqual(
+            set(roster), {"00A00A0501", "00A00A0502", "00A00A0503", "00A00A0504", "00A00A0505"}
+        )
+        self.assertEqual(roster["00A00A0501"]["language"], "te")
+        self.assertEqual(roster["00A00A0502"]["language"], "en")  # blank -> en
+        self.assertEqual(roster["00A00A0503"]["language"], "hi")  # case/space
+        self.assertEqual(roster["00A00A0504"]["language"], "en")  # unknown -> en
+        self.assertEqual(roster["00A00A0505"]["language"], "auto")
+        self.assertEqual(roster["00A00A0501"]["student_name"], "Asha")
 
     def test_language_names_accepted(self):
-        for value, expected in (("Telugu", "te"), ("HINDI", "hi"), (" english ", "en"),
-                                ("te", "te"), ("ask", "en"), ("", "en"), ("tamil", "en")):
+        for value, expected in (
+            ("Telugu", "te"),
+            ("HINDI", "hi"),
+            (" english ", "en"),
+            ("te", "te"),
+            ("ask", "en"),
+            ("", "en"),
+            ("tamil", "en"),
+        ):
             self.assertEqual(sheets.normalise_language(value), expected, value)
 
     def test_roster_without_language_column_defaults_to_english(self):
-        rows = [["roll", "phone", "department", "section", "year"], ["R1", "91900", "CSE", "A", "3"]]
-        with patch("services.sheets._master_spreadsheet", return_value=spreadsheet_with_rows(rows)):
+        rows = [
+            ["roll", "phone", "department", "section", "year"],
+            ["R1", "91900", "CSE", "A", "3"],
+        ]
+        with patch(
+            "app.services.sheets._master_spreadsheet", return_value=spreadsheet_with_rows(rows)
+        ):
             roster = sheets.load_roster()
         self.assertEqual(roster["R1"]["language"], "en")
         self.assertEqual(roster["R1"]["student_name"], "")
 
     def test_roster_missing_required_column(self):
         rows = [["roll", "department"], ["R1", "CSE"]]
-        with patch("services.sheets._master_spreadsheet", return_value=spreadsheet_with_rows(rows)):
+        with patch(
+            "app.services.sheets._master_spreadsheet", return_value=spreadsheet_with_rows(rows)
+        ):
             with self.assertRaises(sheets.RosterError):
                 sheets.load_roster()
 
     def test_missing_sheet_id_gives_clear_error(self):
         sheets._master_spreadsheet.cache_clear()
-        with patch.dict("os.environ", {"MASTER_SHEET_ID": ""}), patch("services.sheets.get_client"):
+        with (
+            patch.dict("os.environ", {"MASTER_SHEET_ID": ""}),
+            patch("app.services.sheets.get_client"),
+        ):
             with self.assertRaises(sheets.SheetsConfigError) as ctx:
                 sheets._master_spreadsheet()
         self.assertIn("MASTER_SHEET_ID", str(ctx.exception))
@@ -74,7 +96,7 @@ class TestWorksheets(unittest.TestCase):
     def test_new_worksheet_gets_all_headers(self):
         spreadsheet = MagicMock()
         spreadsheet.worksheet.side_effect = gspread.WorksheetNotFound("x")
-        with patch("services.sheets._attendance_spreadsheet", return_value=spreadsheet):
+        with patch("app.services.sheets._attendance_spreadsheet", return_value=spreadsheet):
             ws = sheets.create_daily_sheet("2026-03-02_CSE_Math_A")
         spreadsheet.add_worksheet.assert_called_once()
         ws.append_row.assert_called_once_with(sheets.WORKSHEET_HEADERS)
@@ -84,17 +106,26 @@ class TestWorksheets(unittest.TestCase):
         ws.row_values.return_value = list(sheets.OLD_HEADERS)
         spreadsheet = MagicMock()
         spreadsheet.worksheet.return_value = ws
-        with patch("services.sheets._attendance_spreadsheet", return_value=spreadsheet):
+        with patch("app.services.sheets._attendance_spreadsheet", return_value=spreadsheet):
             sheets.create_daily_sheet("old")
         ws.add_cols.assert_called_once_with(len(sheets.WORKSHEET_HEADERS) - 10)
         ws.update.assert_called_once_with([sheets.WORKSHEET_HEADERS], "A1")
 
     def test_old_headers_with_blank_cells_and_capitals_are_extended(self):
         ws = MagicMock(col_count=26)
-        ws.row_values.return_value = ["Roll", "Subject", "section", "department", "reason", "transcript", "", ""]
+        ws.row_values.return_value = [
+            "Roll",
+            "Subject",
+            "section",
+            "department",
+            "reason",
+            "transcript",
+            "",
+            "",
+        ]
         spreadsheet = MagicMock()
         spreadsheet.worksheet.return_value = ws
-        with patch("services.sheets._attendance_spreadsheet", return_value=spreadsheet):
+        with patch("app.services.sheets._attendance_spreadsheet", return_value=spreadsheet):
             sheets.append_row("old_blank", sheets.build_row({"roll": "1"}))
         ws.add_cols.assert_not_called()
         ws.update.assert_called_once_with([sheets.WORKSHEET_HEADERS], "A1")
@@ -107,7 +138,7 @@ class TestWorksheets(unittest.TestCase):
         ws.row_values.return_value = ["name", "notes"]
         spreadsheet = MagicMock()
         spreadsheet.worksheet.return_value = ws
-        with patch("services.sheets._attendance_spreadsheet", return_value=spreadsheet):
+        with patch("app.services.sheets._attendance_spreadsheet", return_value=spreadsheet):
             sheets.create_daily_sheet("odd")
         ws.update.assert_not_called()
 
@@ -121,11 +152,11 @@ class TestWorksheets(unittest.TestCase):
         ]
         spreadsheet = MagicMock()
         spreadsheet.worksheet.return_value = ws
-        with patch("services.sheets._attendance_spreadsheet", return_value=spreadsheet):
+        with patch("app.services.sheets._attendance_spreadsheet", return_value=spreadsheet):
             rows = sheets.get_sheet_data("messy")
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["roll"], "101")
-        self.assertEqual(rows[0]["reason"], "SICK")      # first "reason" column wins
+        self.assertEqual(rows[0]["reason"], "SICK")  # first "reason" column wins
         self.assertEqual(rows[0]["transcript"], "fever")
         self.assertEqual(rows[0]["language"], "te")
         self.assertEqual(rows[0]["english_text"], "")
@@ -136,23 +167,26 @@ class TestWorksheets(unittest.TestCase):
     def test_worksheet_is_cached(self):
         spreadsheet = MagicMock()
         spreadsheet.worksheet.return_value.row_values.return_value = list(sheets.WORKSHEET_HEADERS)
-        with patch("services.sheets._attendance_spreadsheet", return_value=spreadsheet):
+        with patch("app.services.sheets._attendance_spreadsheet", return_value=spreadsheet):
             sheets.create_daily_sheet("same")
             sheets.create_daily_sheet("same")
         self.assertEqual(spreadsheet.worksheet.call_count, 1)
 
     def test_append_row_uses_raw_values(self):
         ws = MagicMock()
-        with patch("services.sheets.create_daily_sheet", return_value=ws):
+        with patch("app.services.sheets.create_daily_sheet", return_value=ws):
             sheets.append_row("S", ["=1+1"])
         ws.append_row.assert_called_once_with(["=1+1"], value_input_option="RAW")
 
     def test_get_sheet_data_old_layout_fills_missing_fields(self):
         ws = MagicMock()
-        ws.get_all_values.return_value = [sheets.OLD_HEADERS, ["101", "Math", "A", "CSE", "SICK", "fever"]]
+        ws.get_all_values.return_value = [
+            sheets.OLD_HEADERS,
+            ["101", "Math", "A", "CSE", "SICK", "fever"],
+        ]
         spreadsheet = MagicMock()
         spreadsheet.worksheet.return_value = ws
-        with patch("services.sheets._attendance_spreadsheet", return_value=spreadsheet):
+        with patch("app.services.sheets._attendance_spreadsheet", return_value=spreadsheet):
             rows = sheets.get_sheet_data("old")
         self.assertEqual(rows[0]["reason"], "SICK")
         self.assertEqual(rows[0]["english_text"], "")
@@ -161,7 +195,7 @@ class TestWorksheets(unittest.TestCase):
     def test_get_sheet_data_unknown_title(self):
         spreadsheet = MagicMock()
         spreadsheet.worksheet.side_effect = gspread.WorksheetNotFound("x")
-        with patch("services.sheets._attendance_spreadsheet", return_value=spreadsheet):
+        with patch("app.services.sheets._attendance_spreadsheet", return_value=spreadsheet):
             self.assertIsNone(sheets.get_sheet_data("nope"))
 
     def test_build_row_order_and_blanks(self):

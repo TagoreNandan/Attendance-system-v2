@@ -8,13 +8,14 @@ import logging
 import threading
 from datetime import datetime
 
-import config
+from app import config
 
 logger = logging.getLogger(__name__)
 _lock = threading.Lock()
 
 
 def results_file():
+    """Path of the JSONL experiment log."""
     return config.data_dir() / "experiments" / "results.jsonl"
 
 

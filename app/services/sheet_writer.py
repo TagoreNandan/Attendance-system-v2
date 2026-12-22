@@ -10,8 +10,8 @@ import logging
 import threading
 import time
 
-import config
-from services import sheets
+from app import config
+from app.services import sheets
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +49,7 @@ def _add_to_queue(sheet_name, row):
 
 
 def pending_count():
+    """Number of rows waiting in the pending queue."""
     path = _pending_file()
     if not path.exists():
         return 0

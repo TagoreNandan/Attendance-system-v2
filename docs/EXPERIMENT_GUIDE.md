@@ -73,15 +73,13 @@ python scripts/benchmark.py path/to/folder --phone-sim
 python scripts/benchmark.py path/to/folder --auto-language
 
 # Only some engines
-python scripts/benchmark.py path/to/folder --engines sarvam,faster_whisper
+python scripts/benchmark.py path/to/folder --engines sarvam
 ```
 
 Engines:
 
 - `sarvam`: Sarvam speech-to-text (`saaras:v4`) + translation (`mayura:v1`).
   Needs `SARVAM_API_KEY`.
-- `faster_whisper`: offline Whisper `base` model. Telugu/Hindi transcripts
-  are still translated with Sarvam so the reasons can be classified.
 - `indicconformer`: AI4Bharat IndicConformer, used only if `torch`,
   `torchaudio` and `transformers` are installed; otherwise it is skipped and
   listed under "Engines not run". It needs the language (no auto-detect), and
