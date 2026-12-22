@@ -20,7 +20,8 @@ from twilio.twiml.voice_response import VoiceResponse
 
 import config
 import prompts
-from security import verify_twilio_signature
+import recognition
+from security import verify_twilio_webhook
 from services import store
 from services.replies import (finish_call, handle_recorded_reply, handle_spoken_reply,
                               lowest_confidence, record_no_response)
@@ -28,20 +29,9 @@ from services.sheets import normalise_roll
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(dependencies=[Depends(verify_twilio_signature)])
+router = APIRouter(dependencies=[Depends(verify_twilio_webhook)])
 
-# Speech recognition per language (see the speechModel section of
-# https://www.twilio.com/docs/voice/twiml/gather).
-SPEECH_RECOGNITION = {
-    # Twilio's default model; this is the set-up tested on a live call
-    "en": {"language": "en-IN", "speech_model": None},
-    # Google's telephony model is trained on phone audio and supports hi-IN
-    "hi": {"language": "hi-IN", "speech_model": "googlev2_telephony"},
-    # Twilio's default model. googlev2_long made the Telugu <Gather> fail on a
-    # live call ("application error" right after the intro); Twilio's default
-    # model supports every language in Google's STT V2 list, including te-IN.
-    "te": {"language": "te-IN", "speech_model": None},
-}
+# Speech recognition per language: recognition.py (English settings come from .env)
 # Seconds of silence that end the parent's answer: config.speech_timeout_seconds()
 # (SPEECH_TIMEOUT_SECONDS, default 4). Twilio stops listening after 60 seconds.
 START_SPEAKING_TIMEOUT = "6"   # seconds the parent has to start speaking
@@ -112,7 +102,7 @@ async def load_call(request: Request):
 
 def webhook_url(path, call, **extra):
     query = config.query_string({**{k: call[k] for k in CONTEXT_FIELDS}, **extra})
-    return f"{config.base_url()}{path}?{query}"
+    return f"{config.webhook_base_url()}{path}?{query}"
 
 
 def spoken_language(request: Request):
@@ -126,15 +116,16 @@ def add_speech_gather(response, call, language, line, attempt=1, stage=1):
     line: "opening" (intro + question), "retry" or "follow_up".
     stage 1 is the main answer, stage 2 the answer to the follow-up question.
     """
-    settings = SPEECH_RECOGNITION[language]
+    settings = recognition.settings_for(language)
     options = {}
+    if settings["language"]:
+        options["language"] = settings["language"]  # none: Twilio's default (en-US)
     if settings["speech_model"]:
         options["speech_model"] = settings["speech_model"]
     gather = response.gather(
         action=webhook_url("/gather-action", call, lang=language, attempt=attempt, stage=stage),
         method="POST",
         input="speech",
-        language=settings["language"],
         speech_timeout=config.speech_timeout_seconds(),
         timeout=START_SPEAKING_TIMEOUT,
         # Call /gather-action even on silence, so we can ask again

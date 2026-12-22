@@ -1,10 +1,13 @@
 """Request checks used as FastAPI dependencies.
 
-require_faculty         -> the dashboard user must be logged in (session cookie)
-verify_twilio_signature -> the webhook really comes from Twilio
+require_faculty       -> the dashboard user must be logged in (session cookie)
+verify_twilio_webhook -> the webhook really comes from Twilio
+                         (see WEBHOOK_PROTECTION in config.py)
 """
 
+import hmac
 import logging
+import re
 
 from fastapi import HTTPException, Request
 from twilio.request_validator import RequestValidator
@@ -57,15 +60,57 @@ def _space_encoding_hint(validator, request, params, signature):
     return "space encoding is not the cause"
 
 
-async def verify_twilio_signature(request: Request):
-    if not config.env_flag("VALIDATE_TWILIO_SIGNATURE", default=True):
-        return
+def safe_path(path):
+    """The path with the webhook secret hidden, for logs."""
+    return re.sub(r"^/hooks/[^/]+", "/hooks/***", path)
 
-    token = config.env("TWILIO_TOKEN")
-    signature = request.headers.get("X-Twilio-Signature", "")
-    if not token or not signature:
-        logger.warning("Rejected webhook %s: missing signature or TWILIO_TOKEN", request.url.path)
-        raise HTTPException(status_code=403, detail="Invalid Twilio signature")
+
+def mask_secret(text):
+    """Replace the webhook secret anywhere in a log text."""
+    secret = config.webhook_secret()
+    text = str(text)
+    if secret and secret in text:
+        text = text.replace(secret, "***")
+    return re.sub(r"/hooks/[^/?\s]+", "/hooks/***", text)
+
+
+class SecretMaskFilter(logging.Filter):
+    """Hides the webhook secret in log lines, e.g. uvicorn's access log, which
+    prints the full request path."""
+
+    def filter(self, record):
+        if isinstance(record.args, tuple):
+            record.args = tuple(mask_secret(a) if isinstance(a, str) else a for a in record.args)
+        if isinstance(record.msg, str):
+            record.msg = mask_secret(record.msg)
+        return True
+
+
+def _reject(request, why):
+    # Path without the secret; no query string (it holds student details)
+    logger.warning("Rejected webhook %s %s: %s", request.method, safe_path(request.url.path), why)
+    raise HTTPException(status_code=403, detail="Forbidden")
+
+
+def _secret_matches(request):
+    """None if fine, otherwise the reason for rejecting."""
+    expected = config.webhook_secret()
+    if not expected:
+        return "WEBHOOK_SECRET not set in .env"
+    given = request.path_params.get("webhook_secret")
+    if given is None:
+        return "URL has no webhook secret (expected /hooks/<secret>/...)"
+    # Constant-time comparison, so the secret cannot be guessed letter by letter
+    if not hmac.compare_digest(given.encode(), expected.encode()):
+        return "wrong webhook secret"
+    return None
+
+
+async def _signature_problem(request, signature):
+    """None if the X-Twilio-Signature is valid, otherwise the reason."""
+    token = config.env("TWILIO_TOKEN")  # read now, not at import time
+    if not token:
+        return "TWILIO_TOKEN not set"
 
     # POST: Twilio signs the URL plus the form fields; GET: the URL only
     params = {}
@@ -74,12 +119,33 @@ async def verify_twilio_signature(request: Request):
         params = dict(form)
 
     validator = RequestValidator(token)
-    if not validator.validate(public_url(request), params, signature):
-        # Path and a yes/no only: the query string holds student details
-        logger.warning(
-            "Rejected webhook %s %s: signature does not match (query string: %s; %s). "
-            "Check BASE_URL matches the ngrok address.",
-            request.method, request.url.path, "yes" if raw_query(request) else "no",
-            _space_encoding_hint(validator, request, params, signature),
-        )
-        raise HTTPException(status_code=403, detail="Invalid Twilio signature")
+    if validator.validate(public_url(request), params, signature):
+        return None
+    return ("signature does not match (query string: {}; {}). "
+            "Check BASE_URL matches the ngrok address.").format(
+        "yes" if raw_query(request) else "no",
+        _space_encoding_hint(validator, request, params, signature))
+
+
+async def verify_twilio_webhook(request: Request):
+    mode = config.webhook_protection()
+    if mode == "off":
+        return
+
+    if mode in ("secret_url", "both"):
+        problem = _secret_matches(request)
+        if problem:
+            _reject(request, problem)
+
+    signature = request.headers.get("X-Twilio-Signature", "")
+    if not signature:
+        if mode == "signature" or (mode == "both" and not config.env_flag("TWILIO_TRIAL_MODE", default=True)):
+            # Header names only (no values), to see what Twilio did send
+            names = ", ".join(sorted(request.headers.keys()))
+            _reject(request, f"no X-Twilio-Signature header (headers received: {names})")
+        return  # secret_url, or both on a trial account: the secret URL is enough
+
+    # A signature that is present must always be valid
+    problem = await _signature_problem(request, signature)
+    if problem:
+        _reject(request, problem)

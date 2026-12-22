@@ -18,7 +18,8 @@ client = TestClient(app)
 class TestTwilioSignature(unittest.TestCase):
 
     def setUp(self):
-        self.env = patch.dict("os.environ", {"VALIDATE_TWILIO_SIGNATURE": "true", "TWILIO_TOKEN": "sig-token"})
+        self.env = patch.dict("os.environ", {"VALIDATE_TWILIO_SIGNATURE": "true", "WEBHOOK_PROTECTION": "signature",
+                                    "TWILIO_TOKEN": "sig-token"})
         self.env.start()
         self.addCleanup(self.env.stop)
 

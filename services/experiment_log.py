@@ -18,8 +18,10 @@ def results_file():
     return config.data_dir() / "experiments" / "results.jsonl"
 
 
-def log_reply(entry_id, source, roll, expected_language, result, audio_file=""):
-    """Write one line. `result` is the dict returned by pipeline.process_reply."""
+def log_reply(entry_id, source, roll, expected_language, result, audio_file="", recognition=None):
+    """Write one line. `result` is the dict returned by pipeline.process_reply;
+    `recognition` the Twilio speech settings ({"gather_language", "speech_model"})."""
+    recognition = recognition or {}
     record = {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "id": entry_id,
@@ -28,6 +30,9 @@ def log_reply(entry_id, source, roll, expected_language, result, audio_file=""):
         "expected_language": expected_language,
         "detected_language": result.get("language", ""),
         "engine": result.get("engine", ""),
+        # Twilio speech-recognition settings used on the call
+        "gather_language": recognition.get("gather_language", ""),
+        "speech_model": recognition.get("speech_model", ""),
         "original_text": result.get("original_text", ""),
         "english_text": result.get("english_text", ""),
         "english_literal": result.get("english_literal", ""),

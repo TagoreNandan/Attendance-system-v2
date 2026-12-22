@@ -27,6 +27,11 @@ CONNECT_TIMEOUT = 5
 READ_TIMEOUT = 20
 MAX_OUTPUT_TOKENS = 500
 MAX_INPUT_CHARS = 3000
+MAX_MISHEARD = 3
+
+# A "misheard" item touching these is dropped: numbers, units, temperatures
+# are usually transcribed correctly and must not be "corrected"
+_NOT_MISHEARD = re.compile(r"\d|celsius|fahrenheit|degree|°", re.IGNORECASE)
 
 # Sarvam price list (https://www.sarvam.ai/api-pricing), sarvam-105b, INR per 1M tokens
 PRICE_INPUT_PER_MILLION = 10.0
@@ -47,7 +52,9 @@ Rules:
 - Write english_meaning in the third person, as a note for the college: the parent is
   speaking to the college about their child. Start with "The parent says". Do not write
   "I", "you" or "I asked him" unless you are quoting what the parent clearly said.
-- In likely_misheard, list only corrections you are fairly sure of; otherwise leave it empty.
+- likely_misheard: list a word only if it clearly does not make sense in the sentence and you
+  are sure what was said. Never "correct" numbers, units (Celsius, Fahrenheit, degrees), dates,
+  names, or words that already make sense. At most 3 items. If unsure, return an empty list [].
 - Lower the confidence when the transcript is short, unclear or could mean different things.
 
 Reasons:
@@ -161,14 +168,18 @@ def validate(data):
 
     misheard = []
     for item in data.get("likely_misheard") or []:
-        if isinstance(item, dict) and item.get("heard") and item.get("probably"):
-            misheard.append({"heard": str(item["heard"])[:60], "probably": str(item["probably"])[:60]})
+        if not (isinstance(item, dict) and item.get("heard") and item.get("probably")):
+            continue
+        heard, probably = str(item["heard"]).strip(), str(item["probably"]).strip()
+        if heard.lower() == probably.lower() or _NOT_MISHEARD.search(heard + " " + probably):
+            continue  # not a real correction, or a number/unit the model should not touch
+        misheard.append({"heard": heard[:60], "probably": probably[:60]})
 
     return {
         "english_meaning": meaning.strip()[:600],
         "reason": reason,
         "key_phrase": str(data.get("key_phrase") or "").strip()[:200],
-        "likely_misheard": misheard[:10],
+        "likely_misheard": misheard[:MAX_MISHEARD],
         "confidence": confidence,
     }
 

@@ -56,7 +56,9 @@ UNAWARE_GENERIC = [
 
 ENGLISH_KEYWORDS = {
     "SICK": [
-        ["fever", "feverish", "temperature"],
+        # "degree" alone is not used ("degree college"); only with a fever number
+        ["fever", "feverish", "temperature", "thermometer", "degree fever", "degrees fever"]
+        + [f"{n} {unit}" for n in range(99, 106) for unit in ("degree", "degrees")],
         ["sick", "sickness"],
         ["ill", "illness", "unwell", "not well", "not feeling well"],
         ["hospital", "hospitalised", "hospitalized", "admitted"],

@@ -100,12 +100,13 @@ class TestGatherAndRealtimeIntegration(unittest.TestCase):
         self.assertEqual(mock_sheet.append_row.call_count, 1)
 
     def test_twiml_gather_english(self):
-        # English: Twilio's default model; 3 s of silence ends the answer
+        # English: Twilio's default model and language; 4 s of silence ends the answer
         res = client.get("/twiml-gather?roll=105&subject=English&section=A&department=CSE&date=2026-03-02&lang=en")
         self.assertEqual(res.status_code, 200)
         self.assertIn("<Gather", res.text)
         self.assertIn("input=\"speech\"", res.text)
-        self.assertIn("language=\"en-IN\"", res.text)
+        gather = res.text[res.text.index("<Gather"):res.text.index(">", res.text.index("<Gather"))]
+        self.assertNotIn("language=", gather)
         self.assertIn("speechTimeout=\"4\"", res.text)
         self.assertIn("timeout=\"6\"", res.text)
         self.assertIn("actionOnEmptyResult=\"true\"", res.text)

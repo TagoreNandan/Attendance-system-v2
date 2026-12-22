@@ -16,7 +16,8 @@ from services import caller, sheets
 
 client = TestClient(app)
 TOKEN = "sig-token"
-SIGNED_ENV = {"VALIDATE_TWILIO_SIGNATURE": "true", "TWILIO_TOKEN": TOKEN}
+# These tests check the signature itself, on the plain paths
+SIGNED_ENV = {"VALIDATE_TWILIO_SIGNATURE": "true", "WEBHOOK_PROTECTION": "signature", "TWILIO_TOKEN": TOKEN}
 
 CONTEXT = {"roll": "22A91A0501", "subject": "Advanced Engineering", "section": "A",
            "department": "CSE", "date": "2026-12-22", "lang": "te"}

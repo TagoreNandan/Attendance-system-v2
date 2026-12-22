@@ -31,6 +31,39 @@ def base_url():
     return env("BASE_URL").rstrip("/")
 
 
+# How Twilio webhooks are protected (WEBHOOK_PROTECTION):
+#   signature  - Twilio's X-Twilio-Signature must be valid
+#   secret_url - the URL must contain WEBHOOK_SECRET (/hooks/<secret>/...);
+#                a signature, if Twilio sends one, must also be valid
+#   both       - secret URL, and a valid signature (or, on a trial account,
+#                no signature header at all)
+#   off        - no checks (also when VALIDATE_TWILIO_SIGNATURE=false)
+WEBHOOK_MODES = ("signature", "secret_url", "both", "off")
+
+
+def webhook_protection():
+    if not env_flag("VALIDATE_TWILIO_SIGNATURE", default=True):
+        return "off"
+    mode = env("WEBHOOK_PROTECTION", "both").lower()
+    return mode if mode in WEBHOOK_MODES else "both"
+
+
+def webhook_secret():
+    return env("WEBHOOK_SECRET")
+
+
+def uses_secret_url():
+    return webhook_protection() in ("secret_url", "both")
+
+
+def webhook_base_url():
+    """Start of every URL we give Twilio: BASE_URL, plus /hooks/<secret> when
+    the secret-URL protection is on."""
+    if uses_secret_url() and webhook_secret():
+        return f"{base_url()}/hooks/{quote(webhook_secret(), safe='')}"
+    return base_url()
+
+
 def query_string(params):
     """Query string for URLs we give Twilio, e.g. "subject=Advanced%20Engineering&lang=te".
 
@@ -39,6 +72,11 @@ def query_string(params):
     is percent-encoded, so the URL Twilio signs is exactly the URL we check.
     """
     return urlencode(params, quote_via=quote)
+
+
+def en_gather_language():
+    """EN_GATHER_LANGUAGE: "default" (no language attribute) or e.g. "en-IN"."""
+    return env("EN_GATHER_LANGUAGE", "default")
 
 
 def speech_timeout_seconds():

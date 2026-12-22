@@ -6,6 +6,7 @@ import logging
 from datetime import datetime
 
 import config
+import recognition
 from classifier import voicemail_phrase
 from pipeline import process_reply
 from services import experiment_log, recordings, sheets, store
@@ -66,6 +67,7 @@ def record_reply(call, result, source, call_status="completed", confidence=None,
             entry_id=call["call_sid"], source=source, roll=call["roll"],
             expected_language=call.get("expected_language") or call.get("language", ""),
             result=dict(result, confidence=confidence), audio_file=audio_file,
+            recognition=recognition.describe(call.get("language")) if source == "twilio" else None,
         )
     logger.info("Roll %s (%s): %s, row %s", call["roll"], call["call_sid"], result["reason"], outcome)
     return outcome

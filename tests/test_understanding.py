@@ -110,6 +110,33 @@ class TestUnderstandClient(unittest.TestCase):
             with self.assertRaises(understand.UnderstandError):
                 understand.understand("he has fever", "en")
 
+    def test_misheard_never_touches_numbers_or_units(self):
+        meaning = dict(TELUGU_MEANING, likely_misheard=[
+            {"heard": "101 degrees Celsius", "probably": "101 degrees Fahrenheit"},
+            {"heard": "Celsius", "probably": "Fahrenheit"},
+            {"heard": "102", "probably": "103"},
+            {"heard": "fever", "probably": "Fever"},             # no real change
+            {"heard": "క్వాలిటీస్", "probably": "classes"},
+        ])
+        result = understand.validate(meaning)
+        self.assertEqual(result["likely_misheard"], [{"heard": "క్వాలిటీస్", "probably": "classes"}])
+
+    def test_misheard_at_most_three(self):
+        items = [{"heard": f"word{c}", "probably": f"other{c}"} for c in "abcde"]
+        self.assertEqual(len(understand.validate(dict(TELUGU_MEANING, likely_misheard=items))["likely_misheard"]), 3)
+
+    def test_celsius_reply_is_not_listed_as_misheard(self):
+        # The model wrongly "corrects" the temperature; it must not reach the sheet
+        meaning = dict(TELUGU_MEANING, reason="SICK", confidence=0.9,
+                       english_meaning="The parent says their child has a fever of 101 degrees Celsius.",
+                       likely_misheard=[{"heard": "101 degrees Celsius", "probably": "101 degrees Fahrenheit"}])
+        with patch.dict("os.environ", {"UNDERSTANDING_ENABLED": "true"}), \
+                patch("services.understand.requests.post", return_value=chat_response(json.dumps(meaning))):
+            result = process_reply(text="He has fever, 101 degrees Celsius", language="en", source="twilio")
+        self.assertEqual(result["reason"], "SICK")
+        self.assertEqual(result["likely_misheard"], [])
+        self.assertEqual(understand.misheard_text(result["likely_misheard"]), "")
+
     def test_misheard_text_and_cost_estimate(self):
         self.assertEqual(understand.misheard_text(TELUGU_MEANING["likely_misheard"][:2]),
                          "క్వాలిటీస్→classes; షెడ్యూలర్→regular")
@@ -288,6 +315,15 @@ class TestDashboard(unittest.TestCase):
         self.assertIn("Literal translation:", script)
         self.assertIn('"status-text unaware"', script)
         self.assertIn(".unaware {", style)
+
+    def test_misheard_is_inside_the_collapsed_literal_section(self):
+        script = (Path(__file__).resolve().parent.parent / "frontend" / "script.js").read_text(encoding="utf-8")
+        cell = script[script.index("function addEnglishCell"):script.index("function detailLine")]
+        # Added to the <details> element, not to the cell itself
+        self.assertIn("details.appendChild(detailLine(`Misheard: ${misheard}`))", cell)
+        self.assertNotIn("td.appendChild(misheard", cell)
+        self.assertNotIn("muted", cell)                    # same text style as the row
+        self.assertIn('createElement("small")', script[script.index("function detailLine"):])
 
 
 class TestReprocessRows(unittest.TestCase):

@@ -186,10 +186,11 @@ class TestStartupAndPending(unittest.TestCase):
         line = startup_line()
         self.assertRegex(line, r"^Attendance server ready \| build: \d{4}-\d{2}-\d{2} \d{2}:\d{2} "
                                r"\| languages: en, te, hi \| recording: off \| signature check: off "
-                               r"\| twilio: trial mode$")
+                               r"\| twilio: trial mode \| webhooks: off$")
         with patch.dict("os.environ", {"VALIDATE_TWILIO_SIGNATURE": "true", "RECORDING_ENABLED": "true",
                                        "TWILIO_TRIAL_MODE": "false"}):
-            self.assertTrue(startup_line().endswith("| recording: on | signature check: on | twilio: full mode"))
+            self.assertTrue(startup_line().endswith(
+                "| recording: on | signature check: on | twilio: full mode | webhooks: both (WEBHOOK_SECRET missing!)"))
 
     def test_startup_line_is_printed_when_server_starts(self):
         output = io.StringIO()

@@ -20,13 +20,16 @@ from starlette.middleware.sessions import SessionMiddleware
 
 import call_routes
 import config
-from security import require_faculty
+from security import SecretMaskFilter, require_faculty
 from services import sheet_writer, store
 from services.caller import place_call, trial_mode
 from services.replies import close_stale_calls
 from services.sheets import RosterError, SheetsConfigError, list_all_sheets, get_sheet_data, load_roster, normalise_roll
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+# uvicorn's access log prints request paths; hide the webhook secret in them
+for _name in ("uvicorn.access", "uvicorn.error"):
+    logging.getLogger(_name).addFilter(SecretMaskFilter())
 logger = logging.getLogger("main")
 
 FACULTY_ACCOUNTS_FILE = config.PROJECT_DIR / "faculty_accounts.json"
@@ -67,8 +70,16 @@ def startup_line():
         f"| languages: {', '.join(call_routes.SPOKEN_LANGUAGES)} "
         f"| recording: {on_off(call_routes.recording_enabled())} "
         f"| signature check: {on_off(config.env_flag('VALIDATE_TWILIO_SIGNATURE', default=True))} "
-        f"| twilio: {'trial' if trial_mode() else 'full'} mode"
+        f"| twilio: {'trial' if trial_mode() else 'full'} mode "
+        f"| webhooks: {webhook_mode_text()}"
     )
+
+
+def webhook_mode_text():
+    mode = config.webhook_protection()
+    if config.uses_secret_url() and not config.webhook_secret():
+        return f"{mode} (WEBHOOK_SECRET missing!)"
+    return mode
 
 
 @asynccontextmanager
@@ -108,10 +119,15 @@ app.add_middleware(
 )
 
 app.mount("/static", StaticFiles(directory=config.PROJECT_DIR / "frontend"), name="static")
+# Twilio webhooks: /hooks/<WEBHOOK_SECRET>/... and the plain paths. Which of
+# them are accepted is decided in security.verify_twilio_webhook.
+WEBHOOK_PREFIX = "/hooks/{webhook_secret}"
 app.include_router(call_routes.router)
+app.include_router(call_routes.router, prefix=WEBHOOK_PREFIX)
 if config.env_flag("ENABLE_LEGACY_ROUTES"):
     import legacy_routes
     app.include_router(legacy_routes.router)
+    app.include_router(legacy_routes.router, prefix=WEBHOOK_PREFIX)
 
 
 @app.exception_handler(SheetsConfigError)

@@ -346,33 +346,37 @@ function addReasonCell(tr, reason) {
     tr.appendChild(td);
 }
 
-// "English" shows what the parent meant; the word-for-word translation is
-// shown on hover and under "literal" when it differs
+// "English" shows what the parent meant. The word-for-word translation and
+// the possibly misheard words are hidden under "literal" until expanded.
 function addEnglishCell(tr, row) {
     const meaning = row.english_meaning || row.english_text || (row.language === "en" ? row.transcript : "") || "—";
-    const literal = row.english_literal || "";
+    const literal = row.english_literal && row.english_literal !== meaning ? row.english_literal : "";
+    const misheard = row.likely_misheard || "";
     const td = document.createElement("td");
     const text = document.createElement("small");
     text.textContent = meaning;
     td.appendChild(text);
-    if (literal && literal !== meaning) {
-        td.title = `Literal translation: ${literal}`;
+
+    if (literal || misheard) {
+        if (literal) td.title = `Literal translation: ${literal}`;
         const details = document.createElement("details");
         details.className = "literal";
         const summary = document.createElement("summary");
         summary.textContent = "literal";
-        const body = document.createElement("small");
-        body.textContent = literal;
-        details.append(summary, body);
+        details.appendChild(summary);
+        if (literal) details.appendChild(detailLine(literal));
+        if (misheard) details.appendChild(detailLine(`Misheard: ${misheard}`));
         td.appendChild(details);
     }
-    if (row.likely_misheard) {
-        const misheard = document.createElement("div");
-        misheard.className = "muted";
-        misheard.textContent = `Misheard: ${row.likely_misheard}`;
-        td.appendChild(misheard);
-    }
     tr.appendChild(td);
+}
+
+// One line inside the "literal" section, in the row's normal small text
+function detailLine(content) {
+    const line = document.createElement("small");
+    line.className = "detail-line";
+    line.textContent = content;
+    return line;
 }
 
 function getColorForReason(reason) {

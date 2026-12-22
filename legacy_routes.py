@@ -18,13 +18,13 @@ from twilio.twiml.voice_response import VoiceResponse
 
 import config
 from pipeline import process_reply
-from security import verify_twilio_signature
+from security import verify_twilio_webhook
 from services import recordings, store, whisper_stt
 from services.replies import record_reply
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(dependencies=[Depends(verify_twilio_signature)])
+router = APIRouter(dependencies=[Depends(verify_twilio_webhook)])
 
 def _empty_twiml():
     return Response(content="<Response></Response>", media_type="application/xml")
@@ -63,7 +63,7 @@ def question_audio():
 @router.api_route("/twiml", methods=["GET", "POST"])
 async def twiml(request: Request):
     params = {k: request.query_params.get(k) or "" for k in ("roll", "subject", "section", "department")}
-    action_url = f"{config.base_url()}/recording?{config.query_string(params)}"
+    action_url = f"{config.webhook_base_url()}/recording?{config.query_string(params)}"
 
     response = VoiceResponse()
     response.say("Please tell the reason for absence after the beep.")
@@ -149,7 +149,7 @@ async def _delayed_finalize(call_sid: str, delay: float = 5.0):
 @router.api_route("/twiml-realtime", methods=["GET", "POST"])
 async def twiml_realtime(request: Request):
     params = {k: request.query_params.get(k) or "UNKNOWN" for k in ("roll", "subject", "section", "department")}
-    callback_url = f"{config.base_url()}/transcription-callback?{config.query_string(params)}"
+    callback_url = f"{config.webhook_base_url()}/transcription-callback?{config.query_string(params)}"
 
     response = VoiceResponse()
     start = response.start()
@@ -164,7 +164,7 @@ async def twiml_transcription_test(request: Request):
     response = VoiceResponse()
     start = response.start()
     start.transcription(
-        status_callback_url=f"{config.base_url()}/transcription-callback",
+        status_callback_url=f"{config.webhook_base_url()}/transcription-callback",
         track="inbound_track",
         partial_results=True,
     )

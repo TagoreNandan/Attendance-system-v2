@@ -32,7 +32,7 @@ The roster's `language` column decides the flow:
 
 | Value | What the parent hears |
 |---|---|
-| `en` / `english` (or blank) | "Hello, this is HITAM college. Roll number 23 E 51 A 05 17 was absent today. Please tell us the reason."; Twilio recognises `en-IN` |
+| `en` / `english` (or blank) | "Hello, this is HITAM college. Roll number 23 E 51 A 05 17 was absent today. Please tell us the reason."; Twilio recognises English with its default settings (see below) |
 | `te` / `telugu` | "Hello, this is HITAM college, about roll number 23 E 51 A 05 17." then the Telugu question; Twilio recognises `te-IN` |
 | `hi` / `hindi` | The same English intro, then the Hindi question; Twilio recognises `hi-IN` |
 | `auto` | Only with `RECORDING_ENABLED=true` (paid Twilio): the reply is recorded and Sarvam detects the language. Otherwise English. |
@@ -49,6 +49,14 @@ start answering while they play. The roll number is read in short groups
 (digits in pairs, letters on their own: `23 E 51 A 05 17`, see
 `roll_for_speech()` in `prompts.py`).
 
+**English recognition** is configurable for side-by-side tests, because
+English sounded worse with `language="en-IN"` than with Twilio's default:
+`EN_GATHER_LANGUAGE=default` (no `language` attribute, as in the first working
+version; the default) or `en-IN`, and `EN_SPEECH_MODEL` (empty = no
+`speechModel`, or a Twilio model name). The settings used on each call are
+saved in the experiment log (`gather_language`, `speech_model`), so results
+can be compared with `scripts/summarize_live.py`.
+
 An answer ends after 4 seconds of silence (`SPEECH_TIMEOUT_SECONDS`, so short
 thinking pauses are allowed); Twilio itself stops listening after 60 seconds
 of speech. If nothing is heard within 6 seconds the question is asked once more.
@@ -64,7 +72,7 @@ survives a server restart. Set `FOLLOW_UP_ENABLED=false` to close the call
 straight after the first answer.
 
 The wording and voices are in `prompts.py`; the speech-recognition model for
-each language is in `SPEECH_RECOGNITION` in `call_routes.py`. Telugu uses
+each language is in `recognition.py`. Telugu uses
 Twilio's default model (`googlev2_long` made the Telugu call fail). If the
 Telugu voice ever fails, set `SPEAK_TELUGU_LINES_IN_ENGLISH = True` in
 `prompts.py`: the questions are then spoken in English while Twilio still
@@ -121,7 +129,9 @@ Model answers with confidence below `UNDERSTANDING_MIN_CONFIDENCE` (0.6) are
 also marked for review.
 
 On the dashboard the **English** column shows `english_meaning`; hover over
-it, or open "literal", to see the word-for-word translation. Set
+it, or open "literal", to see the word-for-word translation and any words
+that were probably misheard (at most 3; numbers, units such as Celsius,
+dates and names are never "corrected"). Set
 `UNDERSTANDING_ENABLED=false` to use only translation + keywords.
 
 **Cost** (Sarvam price list, December 2026): the chat model costs ₹10 per
@@ -227,11 +237,15 @@ announcement you hear on test calls.
 | `ATTENDANCE_SHEET_TITLE` | Optional; only used to warn if the ID opens a different spreadsheet |
 | `SARVAM_API_KEY` | Sarvam AI key (Telugu/Hindi speech-to-text and translation) |
 | `SECRET_KEY` | Random string that signs the login cookie |
-| `VALIDATE_TWILIO_SIGNATURE` | `true` (default): reject webhooks not signed by Twilio |
+| `VALIDATE_TWILIO_SIGNATURE` | `false` turns all webhook checks off (default `true`) |
+| `WEBHOOK_PROTECTION` | `both` (default), `secret_url`, `signature` or `off`, see "Protecting the webhooks" |
+| `WEBHOOK_SECRET` | Long random string used in webhook URLs (`/hooks/<secret>/...`) |
 | `SESSION_HTTPS_ONLY` | `true` to send the login cookie over https only |
 | `ENABLE_API_DOCS` | `true` to show `/docs` and `/redoc` (default off) |
 | `FOLLOW_UP_ENABLED` | `true` (default): ask "Anything else?" after the first answer |
 | `SPEECH_TIMEOUT_SECONDS` | Seconds of silence that end an answer (default 4) |
+| `EN_GATHER_LANGUAGE` | English `<Gather>` language: `default` (no attribute, Twilio's en-US; the first working set-up) or e.g. `en-IN` |
+| `EN_SPEECH_MODEL` | English `speechModel`: empty (none) or a Twilio model name |
 | `UNDERSTANDING_ENABLED` | `true` (default): run the understanding step (Sarvam chat model) |
 | `SARVAM_CHAT_MODEL` | Chat model for the understanding step (default `sarvam-105b`) |
 | `UNDERSTANDING_MIN_CONFIDENCE` | Model answers less sure than this are ignored: keyword reason + `CHECK_ANSWER` (default 0.6) |
@@ -290,7 +304,7 @@ faculty member's calls are saved under.
    and start it again.
 4. Check the line uvicorn prints when it starts:
    ```
-   Attendance server ready | build: 2026-12-22 21:05 | languages: en, te, hi | recording: off | signature check: on | twilio: trial mode
+   Attendance server ready | build: 2026-12-22 21:05 | languages: en, te, hi | recording: off | signature check: on | twilio: trial mode | webhooks: both
    ```
    `build` is when the newest `.py` file was saved. If you do not see this
    line, or the time is older than your last change, an old server is still
@@ -304,8 +318,35 @@ each time. If it does not match, Twilio's requests are rejected (403, because
 the signature is computed for the URL Twilio called) and the parent hears
 Twilio's "application error" message.
 
+### Protecting the webhooks
+
+Anyone who knows the ngrok address could post fake replies, so every Twilio
+webhook is checked (`WEBHOOK_PROTECTION`, default `both`):
+
+| Mode | A webhook is accepted when |
+|---|---|
+| `both` | the URL contains the secret **and** Twilio's `X-Twilio-Signature` is valid (on a trial account, `TWILIO_TRIAL_MODE=true`, a missing signature header is allowed) |
+| `secret_url` | the URL contains the secret (a signature, if Twilio sends one, must be valid) |
+| `signature` | the signature is valid (plain URLs, no secret) |
+| `off` | always (also when `VALIDATE_TWILIO_SIGNATURE=false`) |
+
+With `both` and `secret_url`, every URL given to Twilio looks like
+`https://<ngrok>/hooks/<WEBHOOK_SECRET>/twiml-gather?...`, and the plain paths
+(`/twiml-gather`, ...) are refused. The secret is compared in constant time
+and never written to the log (`/hooks/***/...`). Make a secret with:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+and put it in `.env` as `WEBHOOK_SECRET=...`. The startup line shows the mode
+(`| webhooks: both`), or `(WEBHOOK_SECRET missing!)` if it is not set; calls
+are not placed until it is.
+
 If a webhook is rejected, the server log shows a line like
-`Rejected webhook POST /twiml-gather: signature does not match (query string: yes; ...)`.
+`Rejected webhook POST /hooks/***/twiml-gather: signature does not match (query string: yes; ...)`,
+or `no X-Twilio-Signature header (headers received: ...)`, `TWILIO_TOKEN not set`,
+`wrong webhook secret`.
 The most common cause is a `BASE_URL` that differs from the current ngrok
 address (also `http` vs `https`, or a trailing `/`). The part after `;` says
 whether a different spelling of spaces (`+` or `%20`) in the URL would have
@@ -359,7 +400,7 @@ For each call also check that the worksheet name contains your subject (not
 `UNKNOWN`), that the follow-up question comes about 4 seconds after you stop
 speaking, the closing message after the second answer and the call hangs up cleanly (no "application error"), and that
 each call produces exactly one row. If Telugu or Hindi replies come back empty or
-wrong, try another model in `SPEECH_RECOGNITION` in `call_routes.py`
+wrong, try another model in `FIXED` in `recognition.py`
 (for example `googlev2_short`, or `None` to use Twilio's default model).
 
 ## Tests

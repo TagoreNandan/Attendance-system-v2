@@ -100,6 +100,10 @@ def place_call(to, roll, subject, section, department, date, language="en"):
     base_url = config.base_url()
     if not (sid and token and from_number and base_url):
         return {"sid": None, "error": "Twilio settings missing in .env (TWILIO_SID, TWILIO_TOKEN, TWILIO_FROM, BASE_URL)"}
+    if config.uses_secret_url() and not config.webhook_secret():
+        return {"sid": None, "error": "WEBHOOK_SECRET is not set in .env (needed for WEBHOOK_PROTECTION)"}
+    # Includes /hooks/<secret> when the secret-URL protection is on
+    base_url = config.webhook_base_url()
 
     query = config.query_string({"roll": roll, "subject": subject, "section": section,
                                  "department": department, "date": date, "lang": language})

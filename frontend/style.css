@@ -445,3 +445,8 @@ details.literal summary {
     font-size: 0.75rem;
     color: var(--text-secondary);
 }
+
+details.literal .detail-line {
+    display: block;
+    margin-top: 4px;
+}

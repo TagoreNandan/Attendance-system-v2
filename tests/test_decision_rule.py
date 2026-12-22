@@ -269,7 +269,10 @@ class TestPrompt(unittest.TestCase):
         prompt = understand.SYSTEM_PROMPT
         self.assertIn("Do not invent details", prompt)
         self.assertIn('"had a health problem"', prompt)
-        self.assertIn("only corrections you are fairly sure of", prompt)
+        self.assertIn("clearly does not make sense", prompt)
+        self.assertIn("Never \"correct\" numbers, units (Celsius, Fahrenheit, degrees), dates,\n  names", prompt)
+        self.assertIn("At most 3 items", prompt)
+        self.assertIn("If unsure, return an empty list []", prompt)
         for reason in ("SICK:", "TRAVEL:", "FUNCTION:", "BUSY:", "CALLBACK:", "NOT_INTERESTED:",
                        "PARENT_UNAWARE:", "OTHER:"):
             self.assertIn(reason, prompt)

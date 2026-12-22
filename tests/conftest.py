@@ -10,8 +10,16 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-# Fake settings, set before the app is imported. load_dotenv() never
-# overrides existing variables, so the real values in .env are not used.
+# Every setting named in .env.example is blanked first, then the fake values
+# below are set, all before the app is imported. load_dotenv() never
+# overrides existing variables (even empty ones), so nothing from the real
+# .env (keys, secrets, experiment settings) reaches the tests; blank values
+# mean "use the default".
+for line in (ROOT / ".env.example").read_text().splitlines():
+    name = line.split("=", 1)[0].strip()
+    if "=" in line and name and not name.startswith("#"):
+        os.environ[name] = ""
+
 os.environ.update({
     "BASE_URL": "https://example.test",
     "DATA_DIR": tempfile.mkdtemp(prefix="attendance-tests-"),

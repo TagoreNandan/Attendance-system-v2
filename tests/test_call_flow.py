@@ -1,6 +1,7 @@
 """Multilingual call flow: TwiML per language, language menu, silence,
 status callbacks and recording. Twilio, Sheets and Sarvam are mocked."""
 
+import re
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -46,9 +47,13 @@ class TestTwimlPerLanguage(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         return response.text
 
+    def gather_tag(self, xml):
+        return re.search(r"<Gather [^>]*>", xml).group(0)
+
     def test_english(self):
         xml = self.get("en")
-        self.assertIn('language="en-IN"', xml)
+        # Default: no language attribute (Twilio's en-US), like the first working version
+        self.assertNotIn("language=", self.gather_tag(xml))
         self.assertIn('speechTimeout="4"', xml)
         self.assertNotIn("speechTimeout=\"auto\"", xml)
         self.assertNotIn("maxSpeechTime", xml)  # not a <Gather> attribute
@@ -90,12 +95,14 @@ class TestTwimlPerLanguage(unittest.TestCase):
             self.assertLess(xml.index(short_intro), xml.index(question))
 
     def test_unknown_language_falls_back_to_english(self):
-        self.assertIn('language="en-IN"', self.get("fr"))
+        xml = self.get("fr")
+        self.assertIn("lang=en", self.gather_tag(xml))
+        self.assertNotIn("language=", self.gather_tag(xml))
 
     def test_auto_without_recording_falls_back_to_english(self):
         xml = self.get("auto")
         self.assertNotIn("<Record", xml)
-        self.assertIn('language="en-IN"', xml)
+        self.assertIn("lang=en", self.gather_tag(xml))
 
     def test_auto_with_recording_enabled(self):
         with patch.dict("os.environ", {"RECORDING_ENABLED": "true"}):
@@ -298,7 +305,8 @@ class TestSignaturesOnNewRoutes(unittest.TestCase):
         path = f"/call-status?{QUERY}&lang=en"
         params = {"CallSid": "CA_SIGNED_STATUS", "CallStatus": "ringing"}
         signature = RequestValidator("sig-token").compute_signature("https://example.test" + path, params)
-        with patch.dict("os.environ", {"VALIDATE_TWILIO_SIGNATURE": "true", "TWILIO_TOKEN": "sig-token"}):
+        with patch.dict("os.environ", {"VALIDATE_TWILIO_SIGNATURE": "true", "WEBHOOK_PROTECTION": "signature",
+                                       "TWILIO_TOKEN": "sig-token"}):
             response = client.post(path, data=params, headers={"X-Twilio-Signature": signature})
         self.assertEqual(response.status_code, 204)
 
