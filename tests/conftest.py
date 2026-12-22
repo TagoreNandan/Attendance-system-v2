@@ -25,6 +25,9 @@ os.environ.update({
     "VALIDATE_TWILIO_SIGNATURE": "false",
     "ENABLE_LEGACY_ROUTES": "false",
     "ENABLE_API_DOCS": "false",
+    # Most tests send one answer per call; tests/test_follow_up.py turns the
+    # follow-up question on (it is on by default in the app)
+    "FOLLOW_UP_ENABLED": "false",
 })
 
 

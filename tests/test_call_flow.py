@@ -49,18 +49,18 @@ class TestTwimlPerLanguage(unittest.TestCase):
     def test_english(self):
         xml = self.get("en")
         self.assertIn('language="en-IN"', xml)
-        self.assertIn('speechTimeout="3"', xml)
+        self.assertIn('speechTimeout="4"', xml)
         self.assertNotIn("speechTimeout=\"auto\"", xml)
         self.assertNotIn("maxSpeechTime", xml)  # not a <Gather> attribute
         self.assertNotIn("speechModel", xml)
-        self.assertIn(prompts.PROMPTS["en"]["question"], xml)
+        self.assertIn("was absent today. Please tell us the reason.", xml)
 
     def test_telugu(self):
         xml = self.get("te")
         self.assertIn('<Gather action="https://example.test/gather-action?', xml)
         self.assertIn('input="speech" language="te-IN"', xml)
         self.assertNotIn("speechModel", xml)  # Twilio's default model
-        self.assertIn('speechTimeout="3"', xml)
+        self.assertIn('speechTimeout="4"', xml)
         self.assertIn('timeout="6"', xml)
         self.assertIn('actionOnEmptyResult="true"', xml)
         self.assertIn('voice="Google.te-IN-Standard-C"', xml)
@@ -71,23 +71,23 @@ class TestTwimlPerLanguage(unittest.TestCase):
         xml = self.get("hi")
         self.assertIn('language="hi-IN"', xml)
         self.assertIn('speechModel="googlev2_telephony"', xml)
-        self.assertIn('speechTimeout="3"', xml)
+        self.assertIn('speechTimeout="4"', xml)
         self.assertIn(f'voice="{prompts.VOICE_HINDI}"', xml)
         self.assertIn("आपका बच्चा आज कॉलेज नहीं आया। कृपया इसका कारण बताइए।", xml)
 
-    def test_intro_is_english_and_spells_roll(self):
-        for lang in ("en", "te", "hi"):
-            xml = self.get(lang)
-            intro = ("Hello. This is an automated call from HITAM college regarding roll number "
-                     "2 2 A 9 1 A 0 5 0 1.")
-            self.assertIn(f'<Say language="en-IN" voice="{prompts.VOICE_ENGLISH}">{intro}</Say>', xml)
-            # The intro comes before the question
-            self.assertLess(xml.index(intro), xml.index("<Gather"))
+    def test_opening_is_short_and_inside_the_gather(self):
+        english = ("Hello, this is HITAM college. Roll number 22 A 91 A 05 01 was absent today. "
+                   "Please tell us the reason.")
+        xml = self.get("en")
+        self.assertIn(f'<Say language="en-IN" voice="{prompts.VOICE_ENGLISH}">{english}</Say>', xml)
+        self.assertLess(xml.index("<Gather"), xml.index(english))  # parent can answer during it
 
-    def test_intro_with_ssml(self):
-        with patch("prompts.SPELL_ROLL_WITH_SSML", True):
-            xml = self.get("en")
-        self.assertIn('<say-as interpret-as="characters">22A91A0501</say-as>', xml)
+        short_intro = "Hello, this is HITAM college, about roll number 22 A 91 A 05 01."
+        for lang, question in (("te", "మీ పిల్లలు ఈ రోజు కళాశాలకు రాలేదు."), ("hi", "आपका बच्चा आज कॉलेज नहीं आया।")):
+            xml = self.get(lang)
+            self.assertIn(f'<Say language="en-IN" voice="{prompts.VOICE_ENGLISH}">{short_intro}</Say>', xml)
+            self.assertLess(xml.index("<Gather"), xml.index(short_intro))
+            self.assertLess(xml.index(short_intro), xml.index(question))
 
     def test_unknown_language_falls_back_to_english(self):
         self.assertIn('language="en-IN"', self.get("fr"))
@@ -105,7 +105,7 @@ class TestTwimlPerLanguage(unittest.TestCase):
         self.assertIn('timeout="3"', xml)
         self.assertIn('playBeep="false"', xml)
         self.assertNotIn("<Gather", xml)
-        self.assertIn(prompts.PROMPTS["en"]["question"], xml)
+        self.assertIn("was absent today. Please tell us the reason.", xml)
 
     def test_effective_language(self):
         self.assertEqual(call_routes.effective_language("te"), "te")

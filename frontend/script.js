@@ -3,7 +3,8 @@
 
 const POLL_EVERY_MS = 3000;
 const POLL_FOR_AT_MOST_MS = 10 * 60 * 1000;
-const FINISHED_STATUSES = ["Completed", "Error"];
+// Calls in these statuses are still running ("Listening": follow-up question)
+const RUNNING_STATUSES = ["Calling", "Listening", "Processing"];
 const LANGUAGE_NAMES = { en: "English", te: "Telugu", hi: "Hindi", auto: "Auto" };
 
 let pollTimer = null;
@@ -186,7 +187,7 @@ function startPolling() {
             const data = await api(`/results?date=${encodeURIComponent(currentBatch.date)}`);
             Object.keys(currentBatch.rolls).forEach((roll) => {
                 const row = currentBatch.rolls[roll];
-                if (row.status === "Calling" || row.status === "Processing") {
+                if (RUNNING_STATUSES.includes(row.status)) {
                     if (data[roll]) Object.assign(row, data[roll]);
                 }
             });
@@ -216,7 +217,7 @@ function stopPolling() {
 
 function allCallsFinished() {
     return Object.values(currentBatch.rolls).every(
-        (row) => row.status !== "Calling" && row.status !== "Processing"
+        (row) => !RUNNING_STATUSES.includes(row.status)
     );
 }
 

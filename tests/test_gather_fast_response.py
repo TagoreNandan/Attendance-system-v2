@@ -58,7 +58,8 @@ class TestGatherRespondsImmediately(unittest.TestCase):
     def setUp(self):
         sheets._worksheet_cache.clear()
 
-    def test_slow_sheet_write_does_not_delay_twiml(self):
+    def check_slow_write(self, path, form, call_sid):
+        """Post with a 20-second sheet write; the TwiML must still go out at once."""
         release = threading.Event()
         written = threading.Event()
         sheet = MagicMock()
@@ -73,10 +74,7 @@ class TestGatherRespondsImmediately(unittest.TestCase):
 
         async def scenario():
             with patch("services.sheets.create_daily_sheet", return_value=sheet):
-                started, sent, task = await call_app(
-                    "/gather-action?roll=201&subject=Math&section=A&department=CSE",
-                    {"CallSid": "CA_SLOW_1", "SpeechResult": "He has fever"},
-                )
+                started, sent, task = await call_app(path, form)
                 # Wait until the response body has gone out
                 while sent["body_sent_at"] is None:
                     await asyncio.sleep(0.01)
@@ -86,7 +84,7 @@ class TestGatherRespondsImmediately(unittest.TestCase):
                 self.assertIn(b"<Hangup", sent["body"])
                 self.assertIn(b"Thank you", sent["body"])
                 self.assertFalse(written.is_set(), "row should still be being written")
-                self.assertEqual(store.get_call("CA_SLOW_1")["status"], "Processing")
+                self.assertEqual(store.get_call(call_sid)["status"], "Processing")
 
                 release.set()
                 await asyncio.wait_for(task, timeout=5)
@@ -95,10 +93,29 @@ class TestGatherRespondsImmediately(unittest.TestCase):
 
         self.assertTrue(written.is_set())
         sheet.append_row.assert_called_once()
-        saved = store.get_call("CA_SLOW_1")
+        saved = store.get_call(call_sid)
         self.assertEqual(saved["status"], "Completed")
         self.assertEqual(saved["reason"], "SICK")
         self.assertEqual(saved["saved"], "saved")
+        return sheet.append_row.call_args[0][0]
+
+    def test_slow_sheet_write_does_not_delay_twiml(self):
+        self.check_slow_write(
+            "/gather-action?roll=201&subject=Math&section=A&department=CSE",
+            {"CallSid": "CA_SLOW_1", "SpeechResult": "He has fever"},
+            "CA_SLOW_1",
+        )
+
+    def test_follow_up_answer_also_returns_at_once(self):
+        # With the follow-up question, the row is written after the second answer
+        store.save_first_part("CA_SLOW_2", "2026-01-02", "202", "Math", "A", "CSE", "en", "He has fever")
+        with patch.dict("os.environ", {"FOLLOW_UP_ENABLED": "true"}):
+            row = self.check_slow_write(
+                "/gather-action?roll=202&subject=Math&section=A&department=CSE&date=2026-01-02&lang=en&stage=2",
+                {"CallSid": "CA_SLOW_2", "SpeechResult": "since Monday night"},
+                "CA_SLOW_2",
+            )
+        self.assertEqual(row[5], "He has fever since Monday night")
 
 
 class TestSheetWriterRetries(unittest.TestCase):

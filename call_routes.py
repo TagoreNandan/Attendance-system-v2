@@ -2,7 +2,8 @@
 
     /twiml-gather     intro + question in the parent's language, then <Gather speech>
                       (hangs up at once if voicemail answered)
-    /gather-action    the parent's words (or silence -> ask once more)
+    /gather-action    the parent's words (or silence -> ask once more); after the
+                      first answer, "Anything else?" and a second <Gather>
     /recording-action recorded reply (language "auto", only with RECORDING_ENABLED=true)
     /call-status      final call status (no-answer, busy, failed, canceled, completed)
 
@@ -21,7 +22,8 @@ import config
 import prompts
 from security import verify_twilio_signature
 from services import store
-from services.replies import handle_recorded_reply, handle_spoken_reply, record_no_response
+from services.replies import (finish_call, handle_recorded_reply, handle_spoken_reply,
+                              lowest_confidence, record_no_response)
 from services.sheets import normalise_roll
 
 logger = logging.getLogger(__name__)
@@ -40,10 +42,8 @@ SPEECH_RECOGNITION = {
     # model supports every language in Google's STT V2 list, including te-IN.
     "te": {"language": "te-IN", "speech_model": None},
 }
-# Seconds of silence that end the parent's answer. (A fixed value ends more
-# reliably than "auto", which Twilio also forbids together with speechModel.)
-# Twilio itself stops listening after 60 seconds of speech.
-SPEECH_TIMEOUT = "3"
+# Seconds of silence that end the parent's answer: config.speech_timeout_seconds()
+# (SPEECH_TIMEOUT_SECONDS, default 4). Twilio stops listening after 60 seconds.
 START_SPEAKING_TIMEOUT = "6"   # seconds the parent has to start speaking
 MAX_SPEECH_ATTEMPTS = 2        # ask once more if nothing was heard
 RECORD_MAX_SECONDS = 20
@@ -120,26 +120,33 @@ def spoken_language(request: Request):
     return language if language in SPOKEN_LANGUAGES else "en"
 
 
-def add_speech_gather(response, call, language, attempt, line):
-    """<Gather input="speech"> in `language` that speaks `line` ("question" or "retry")."""
+def add_speech_gather(response, call, language, line, attempt=1, stage=1):
+    """<Gather input="speech"> in `language`.
+
+    line: "opening" (intro + question), "retry" or "follow_up".
+    stage 1 is the main answer, stage 2 the answer to the follow-up question.
+    """
     settings = SPEECH_RECOGNITION[language]
     options = {}
     if settings["speech_model"]:
         options["speech_model"] = settings["speech_model"]
     gather = response.gather(
-        action=webhook_url("/gather-action", call, lang=language, attempt=attempt),
+        action=webhook_url("/gather-action", call, lang=language, attempt=attempt, stage=stage),
         method="POST",
         input="speech",
         language=settings["language"],
-        speech_timeout=SPEECH_TIMEOUT,
+        speech_timeout=config.speech_timeout_seconds(),
         timeout=START_SPEAKING_TIMEOUT,
         # Call /gather-action even on silence, so we can ask again
         action_on_empty_result=True,
         **options,
     )
-    prompts.say_line(gather, language, line)
+    if line == "opening":
+        prompts.add_opening(gather, language, call["roll"])
+    else:
+        prompts.say_line(gather, language, line)
     # Only reached if Twilio does not call the action URL
-    prompts.say_line(response, language, "no_response")
+    prompts.say_line(response, language, "no_response" if stage == 1 else "closing")
     response.hangup()
 
 
@@ -169,11 +176,9 @@ async def twiml_gather(request: Request, background_tasks: BackgroundTasks):
         response.hangup()
         return twiml(response)
 
-    prompts.add_intro(response, call["roll"])
-
     if language == "auto":
         # Paid accounts only: record the reply and let Sarvam detect the language
-        prompts.say_line(response, "en", "question")
+        prompts.add_opening(response, "en", call["roll"])
         response.record(
             action=webhook_url("/recording-action", call),
             method="POST",
@@ -184,7 +189,7 @@ async def twiml_gather(request: Request, background_tasks: BackgroundTasks):
         prompts.say_line(response, "en", "no_response")
         response.hangup()
     else:
-        add_speech_gather(response, call, language, attempt=1, line="question")
+        add_speech_gather(response, call, language, "opening")
 
     return twiml(response)
 
@@ -202,14 +207,34 @@ async def gather_action(request: Request, background_tasks: BackgroundTasks):
     confidence = form.get("Confidence")
     try:
         attempt = int(request.query_params.get("attempt") or 1)
+        stage = int(request.query_params.get("stage") or 1)
     except ValueError:
-        attempt = MAX_SPEECH_ATTEMPTS
+        attempt, stage = MAX_SPEECH_ATTEMPTS, 1
 
-    logger.info("Reply for roll %s (%s), attempt %d", call["roll"], call["call_sid"], attempt)
+    logger.info("Reply for roll %s (%s), stage %d, attempt %d", call["roll"], call["call_sid"], stage, attempt)
     response = VoiceResponse()
 
+    if stage == 2:
+        return twiml(finish_answer(response, call, language, speech, confidence, background_tasks))
+
     if not speech and attempt < MAX_SPEECH_ATTEMPTS:
-        add_speech_gather(response, call, language, attempt=attempt + 1, line="retry")
+        add_speech_gather(response, call, language, "retry", attempt=attempt + 1)
+        return twiml(response)
+
+    if speech and config.follow_up_enabled():
+        # Keep the first part and ask "Anything else?", so an answer with
+        # pauses is not cut off. The row is written after the follow-up.
+        stored = store.save_first_part(
+            call["call_sid"], call["date"], call["roll"], call["subject"], call["section"],
+            call["department"], language, speech, confidence,
+        )
+        known = store.get_call(call["call_sid"]) or {}
+        if not stored and known.get("status") not in store.CLAIMABLE_STATUSES:
+            logger.info("Duplicate reply ignored for %s", call["call_sid"])
+            response.hangup()
+            return twiml(response)
+        # (A repeated first-stage webhook gets the same follow-up question again)
+        add_speech_gather(response, call, language, "follow_up", stage=2)
         return twiml(response)
 
     # Twilio may retry the same webhook; handle each call's answer once
@@ -228,6 +253,27 @@ async def gather_action(request: Request, background_tasks: BackgroundTasks):
         prompts.say_line(response, language, "no_response")
     response.hangup()
     return twiml(response)
+
+
+def finish_answer(response, call, language, speech, confidence, background_tasks):
+    """Stage 2: combine the first part with the follow-up answer (may be empty)
+    and save ONE row for the call."""
+    known = store.get_call(call["call_sid"]) or {}
+    if not claim(call):
+        logger.info("Duplicate follow-up ignored for %s", call["call_sid"])
+        response.hangup()
+        return response
+
+    text = " ".join(part for part in (known.get("first_part", ""), speech) if part)
+    if text:
+        combined_confidence = lowest_confidence(known.get("first_confidence"), confidence if speech else None)
+        background_tasks.add_task(handle_spoken_reply, call, text, combined_confidence)
+        prompts.say_line(response, language, "closing")
+    else:
+        background_tasks.add_task(record_no_response, call, "NO_SPEECH", "No speech")
+        prompts.say_line(response, language, "no_response")
+    response.hangup()
+    return response
 
 
 @router.post("/recording-action")
@@ -281,7 +327,8 @@ async def call_status(request: Request, background_tasks: BackgroundTasks):
     else:
         return Response(status_code=204)
 
-    # claim() is False when a reply (or no-speech row) was already saved
+    # claim() is False when a reply (or no-speech row) was already saved.
+    # finish_call() keeps a first answer if the parent hung up during the follow-up.
     if claim(call):
-        background_tasks.add_task(record_no_response, call, *outcome)
+        background_tasks.add_task(finish_call, call, *outcome)
     return Response(status_code=204)

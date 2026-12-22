@@ -38,7 +38,7 @@ class TestTeluguTwiml(unittest.TestCase):
         gather = re.search(r"<Gather [^>]*>", xml).group(0)
         self.assertIn('language="te-IN"', gather)
         self.assertNotIn("speechModel", gather)
-        self.assertIn('speechTimeout="3"', gather)
+        self.assertIn('speechTimeout="4"', gather)
         self.assertIn('timeout="6"', gather)
         self.assertIn('voice="Google.te-IN-Standard-C"', xml)
 

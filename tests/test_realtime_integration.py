@@ -106,7 +106,7 @@ class TestGatherAndRealtimeIntegration(unittest.TestCase):
         self.assertIn("<Gather", res.text)
         self.assertIn("input=\"speech\"", res.text)
         self.assertIn("language=\"en-IN\"", res.text)
-        self.assertIn("speechTimeout=\"3\"", res.text)
+        self.assertIn("speechTimeout=\"4\"", res.text)
         self.assertIn("timeout=\"6\"", res.text)
         self.assertIn("actionOnEmptyResult=\"true\"", res.text)
         self.assertNotIn("speechModel=", res.text)

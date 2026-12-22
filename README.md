@@ -12,10 +12,12 @@ answered by voicemail are detected and saved as `VOICEMAIL`.
 ```
 dashboard (frontend/) ──► POST /start-calls ──► Twilio calls the parent
                                                      │
-   Twilio ──► /twiml-gather     voicemail? hang up. Otherwise English intro +
+   Twilio ──► /twiml-gather     voicemail? hang up. Otherwise short English intro +
                                 question in en / te / hi
    Twilio ──► /gather-action    parent's words, transcribed by Twilio in that language
                                 silence: ask once more, then save NO_SPEECH
+                                answer: "Anything else?" and listen once more (stage 2)
+   Twilio ──► /gather-action    second part (may be empty) joined to the first
                                 ──► reply "Thank you" + hang up at once
                                                      │
                           background task: pipeline.process_reply
@@ -29,9 +31,9 @@ The roster's `language` column decides the flow:
 
 | Value | What the parent hears |
 |---|---|
-| `en` / `english` (or blank) | English intro and question; Twilio recognises `en-IN` |
-| `te` / `telugu` | English intro, Telugu question; Twilio recognises `te-IN` |
-| `hi` / `hindi` | English intro, Hindi question; Twilio recognises `hi-IN` |
+| `en` / `english` (or blank) | "Hello, this is HITAM college. Roll number 23 E 51 A 05 17 was absent today. Please tell us the reason."; Twilio recognises `en-IN` |
+| `te` / `telugu` | "Hello, this is HITAM college, about roll number 23 E 51 A 05 17." then the Telugu question; Twilio recognises `te-IN` |
+| `hi` / `hindi` | The same English intro, then the Hindi question; Twilio recognises `hi-IN` |
 | `auto` | Only with `RECORDING_ENABLED=true` (paid Twilio): the reply is recorded and Sarvam detects the language. Otherwise English. |
 
 Upper/lower case does not matter; any other value means English.
@@ -41,9 +43,24 @@ replies arrive as text in their own script. Sarvam translates only that text
 to English, which costs very little. If translation fails, the reply is
 classified with the Telugu/Hindi keyword lists and marked `needs_review`.
 
-The answer ends after 3 seconds of silence (`SPEECH_TIMEOUT` in
-`call_routes.py`); Twilio itself stops listening after 60 seconds of speech.
-If nothing is heard within 6 seconds the question is asked once more.
+The intro and question are spoken inside the `<Gather>`, so the parent can
+start answering while they play. The roll number is read in short groups
+(digits in pairs, letters on their own: `23 E 51 A 05 17`, see
+`roll_for_speech()` in `prompts.py`).
+
+An answer ends after 4 seconds of silence (`SPEECH_TIMEOUT_SECONDS`, so short
+thinking pauses are allowed); Twilio itself stops listening after 60 seconds
+of speech. If nothing is heard within 6 seconds the question is asked once more.
+
+**Follow-up question.** Parents often pause in the middle of a longer answer.
+So after the first answer the call asks "Anything else you would like to
+add?" (ఇంకా ఏమైనా చెప్పాలా? / क्या आप कुछ और बताना चाहेंगे?) and listens once
+more with the same settings. The two parts are joined, translated and
+classified once, and **one** row is written. If the parent says nothing more,
+the first part is saved; if they hang up during the follow-up, the first part
+is saved when the call ends. The first part is kept in `data/app.db`, so it
+survives a server restart. Set `FOLLOW_UP_ENABLED=false` to close the call
+straight after the first answer.
 
 The wording and voices are in `prompts.py`; the speech-recognition model for
 each language is in `SPEECH_RECOGNITION` in `call_routes.py`. Telugu uses
@@ -149,6 +166,8 @@ announcement you hear on test calls.
 | `VALIDATE_TWILIO_SIGNATURE` | `true` (default): reject webhooks not signed by Twilio |
 | `SESSION_HTTPS_ONLY` | `true` to send the login cookie over https only |
 | `ENABLE_API_DOCS` | `true` to show `/docs` and `/redoc` (default off) |
+| `FOLLOW_UP_ENABLED` | `true` (default): ask "Anything else?" after the first answer |
+| `SPEECH_TIMEOUT_SECONDS` | Seconds of silence that end an answer (default 4) |
 | `CHECK_ANSWER_MIN_WORDS`, `CHECK_ANSWER_MIN_CONFIDENCE` | Shorter or less certain answers are marked `CHECK_ANSWER` (defaults 3 and 0.5) |
 | `RECORDING_ENABLED` | `true`: language `auto` records the reply (paid Twilio only; default off) |
 | `ENABLE_LEGACY_ROUTES` | `true` to enable `/twiml`, `/recording`, `/twiml-realtime`, ... |
@@ -260,16 +279,16 @@ Then place **one call at a time** (paste one roll number, press
 
 | # | Roll with language | What to do on the phone | Expected result |
 |---|---|---|---|
-| 1 | `en` | Say "He has fever" | English intro with the roll number spelled out; row: reason SICK, language en, call_status completed |
-| 2 | `te` | Say "మా అబ్బాయికి జ్వరం వచ్చింది" | Telugu question and closing; row: original in Telugu script, English text filled in, reason SICK |
+| 1 | `en` | Say "He has fever since yesterday", then at "Anything else?" stay silent | Short intro with the roll number in groups; row: reason SICK, language en, call_status completed |
+| 2 | `te` | Say "మా అబ్బాయికి", pause 2 s, "జ్వరం వచ్చింది"; at the follow-up add "రేపు వస్తాడు" | Not cut off during the pause; one row whose original text has all three parts, English text filled in, reason SICK |
 | 3 | `hi` | Say "घर में शादी है" | Hindi question and closing; row: original in Devanagari, reason FUNCTION |
 | 4 | `en` | Decline the call | Status "Busy" or "No answer"; row with that call_status, reason NO_RESPONSE |
 | 5 | `en` | Switch the phone off (or let it go to voicemail) | Status "Voicemail": in trial mode from the greeting's words (row keeps the greeting text, needs_review TRUE); on a paid account from Twilio's detection (no transcript). If neither applies: "No answer", or "No response" after 3 minutes |
 | 6 | `en` | Answer but stay silent | Asked a second time, then "We did not receive a response"; row with call_status NO_SPEECH, reason NO_RESPONSE |
 
 For each call also check that the worksheet name contains your subject (not
-`UNKNOWN`), that the closing message plays about 3 seconds after you stop
-speaking and the call hangs up cleanly (no "application error"), and that
+`UNKNOWN`), that the follow-up question comes about 4 seconds after you stop
+speaking, the closing message after the second answer and the call hangs up cleanly (no "application error"), and that
 each call produces exactly one row. If Telugu or Hindi replies come back empty or
 wrong, try another model in `SPEECH_RECOGNITION` in `call_routes.py`
 (for example `googlev2_short`, or `None` to use Twilio's default model).

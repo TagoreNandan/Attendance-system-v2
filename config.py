@@ -41,6 +41,16 @@ def query_string(params):
     return urlencode(params, quote_via=quote)
 
 
+def speech_timeout_seconds():
+    """Seconds of silence that end an answer (short thinking pauses are allowed)."""
+    return str(int(env("SPEECH_TIMEOUT_SECONDS", "4")))
+
+
+def follow_up_enabled():
+    """Ask "Anything else?" after the first answer, so a long answer is not cut off."""
+    return env_flag("FOLLOW_UP_ENABLED", default=True)
+
+
 def check_answer_min_confidence():
     """Replies Twilio is less sure of than this are marked CHECK_ANSWER."""
     return float(env("CHECK_ANSWER_MIN_CONFIDENCE", "0.5"))

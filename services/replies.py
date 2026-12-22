@@ -140,9 +140,33 @@ def close_stale_calls(older_than_seconds=STALE_CALL_SECONDS):
         # claim_reply is False if a reply arrived in the meantime
         if store.claim_reply(call["call_sid"], call["date"], call["roll"], call["subject"]):
             logger.info("Roll %s (%s): no reply or status after %d s", call["roll"], call["call_sid"], older_than_seconds)
-            record_no_response(call, "NO_STATUS", "No response")
+            finish_call(call, "NO_STATUS", "No response")
             closed += 1
     return closed
+
+
+def lowest_confidence(*values):
+    """The lowest of Twilio's Confidence values (each may be missing)."""
+    numbers = []
+    for value in values:
+        try:
+            numbers.append(float(value))
+        except (TypeError, ValueError):
+            pass
+    return min(numbers) if numbers else None
+
+
+def finish_call(call, call_status, store_status):
+    """The call ended without a final answer (claimed already by the caller).
+
+    If the parent gave a first answer and then hung up during the follow-up
+    question, that first answer is saved. Otherwise a NO_RESPONSE row is written.
+    """
+    known = store.get_call(call["call_sid"]) or {}
+    if known.get("first_part"):
+        handle_spoken_reply(call, known["first_part"], known.get("first_confidence") or None)
+    else:
+        record_no_response(call, call_status, store_status)
 
 
 def handle_recorded_reply(call, recording_url):
