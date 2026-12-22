@@ -4,8 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>University Faculty Portal</title>
-    <!-- Modern professional font -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Inter for English; Noto Sans Telugu / Devanagari so replies in those scripts render -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+Telugu:wght@400;600&family=Noto+Sans+Devanagari:wght@400;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -16,34 +16,35 @@
             <div class="uni-logo">University Portal</div>
             <h1>Faculty Access</h1>
             <p>Please log in with your university credentials.</p>
-            <form onsubmit="event.preventDefault(); login();">
+            <form id="loginForm">
                 <div class="input-group">
-                    <label>Email Address</label>
+                    <label for="emailInput">Email Address</label>
                     <input type="email" id="emailInput" placeholder="faculty@university.edu" required>
                 </div>
                 <div class="input-group">
-                    <label>Password</label>
+                    <label for="passwordInput">Password</label>
                     <input type="password" id="passwordInput" placeholder="••••••••" required>
                 </div>
                 <button type="submit" class="primary-btn mt-4">Sign In</button>
+                <div id="loginError" class="status-box error hidden"></div>
             </form>
         </div>
     </div>
 
     <!-- DASHBOARD VIEW -->
     <div id="dashboardView" class="view hidden">
-        
+
         <header class="top-nav">
             <div class="nav-brand">University Portal</div>
             <div class="nav-user">
                 <span id="facultyNameDisplay">Faculty</span>
-                <button class="text-btn" onclick="logout()">Sign Out</button>
+                <button class="text-btn" id="logoutBtn">Sign Out</button>
             </div>
         </header>
 
         <main class="dashboard-grid">
-            
-            <!-- LEFT COLUMN: CALL INITIATION -->
+
+            <!-- LEFT COLUMN: CALL INITIATION + LIVE STATUS -->
             <section class="uni-card tracker-section">
                 <div class="section-header">
                     <h2>Attendance Trigger</h2>
@@ -52,17 +53,17 @@
 
                 <div class="form-grid">
                     <div class="input-group">
-                        <label>Assigned Subject</label>
+                        <label for="subject">Assigned Subject</label>
                         <input type="text" id="subject" readonly class="readonly-input">
                     </div>
 
                     <div class="input-group">
-                        <label>Date</label>
+                        <label for="dateInput">Date</label>
                         <input type="date" id="dateInput">
                     </div>
 
                     <div class="input-group">
-                        <label>Class/Cohort</label>
+                        <label for="className">Class/Cohort</label>
                         <select id="className">
                             <option value="B.Tech 1st Year">B.Tech 1st Year</option>
                             <option value="B.Tech 2nd Year">B.Tech 2nd Year</option>
@@ -72,7 +73,7 @@
                     </div>
 
                     <div class="input-group">
-                        <label>Department</label>
+                        <label for="department">Department</label>
                         <select id="department">
                             <option value="CSE">CSE</option>
                             <option value="CSD">CSD</option>
@@ -83,7 +84,7 @@
                     </div>
 
                     <div class="input-group">
-                        <label>Section</label>
+                        <label for="section">Section</label>
                         <select id="section">
                             <option value="A">Section A</option>
                             <option value="B">Section B</option>
@@ -94,34 +95,48 @@
                 </div>
 
                 <div class="input-group mt-4">
-                    <label>Absentee Roll Numbers</label>
+                    <label for="rolls">Absentee Roll Numbers</label>
                     <textarea id="rolls" placeholder="Paste roll numbers (comma or space separated)"></textarea>
                 </div>
 
-                <button class="primary-btn mt-4" id="startCallsBtn" onclick="startCalls()">
+                <button class="primary-btn mt-4" id="startCallsBtn">
                     <span class="btn-text">Initiate Calls</span>
                     <div class="spinner hidden" id="callSpinner"></div>
                 </button>
 
                 <div id="status" class="status-box hidden"></div>
+
+                <div id="liveStatus" class="hidden mt-4">
+                    <div class="subheading">
+                        <h3>Live call status</h3>
+                        <span id="liveStatusNote" class="muted"></span>
+                    </div>
+                    <div class="table-scroll-wrapper">
+                        <table class="data-table">
+                            <thead>
+                                <tr><th>Roll</th><th>Status</th><th>Language</th><th>Reason</th></tr>
+                            </thead>
+                            <tbody id="liveStatusBody"></tbody>
+                        </table>
+                    </div>
+                </div>
             </section>
 
             <!-- RIGHT COLUMN: TRANSCRIPTS VIEWER -->
             <section class="uni-card viewer-section">
                 <div class="section-header">
                     <h2>Automated Transcripts</h2>
-                    <p>Select a recent session to view parent response data natively.</p>
+                    <p>Select a session to view parent responses. Rows that need a manual check are highlighted.</p>
                 </div>
-                
+
                 <div class="sidebar-layout">
-                    <!-- Sheet List -->
                     <div class="sheet-list-container">
+                        <button class="text-btn small-btn hidden" id="retryPendingBtn">Retry unsaved rows</button>
                         <ul id="sheetList" class="sheet-list">
                             <li class="loading-text">Loading sheets...</li>
                         </ul>
                     </div>
-                    
-                    <!-- Sheet Data Table -->
+
                     <div class="sheet-data-container">
                         <div id="tableSpinner" class="spinner center-spinner hidden"></div>
                         <div id="tablePlaceholder" class="placeholder-text">Select a transcript from the list to view data.</div>
@@ -129,14 +144,16 @@
                             <table class="data-table hidden" id="transcriptTable">
                                 <thead>
                                     <tr>
+                                        <th>Time</th>
                                         <th>Roll</th>
+                                        <th>Language</th>
                                         <th>Reason</th>
-                                        <th>Transcript</th>
+                                        <th>Call status</th>
+                                        <th>Original</th>
+                                        <th>English</th>
                                     </tr>
                                 </thead>
-                                <tbody id="transcriptBody">
-                                    <!-- Dynamic rows -->
-                                </tbody>
+                                <tbody id="transcriptBody"></tbody>
                             </table>
                         </div>
                     </div>

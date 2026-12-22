@@ -10,13 +10,17 @@
     --success: #059669;
     --error: #dc2626;
     --input-bg: #f9fafb;
+    --review-bg: #fffbeb;
+    --review-border: #f59e0b;
+    --check-bg: #fff1f2;
 }
 
 * {
     box-sizing: border-box;
     margin: 0;
     padding: 0;
-    font-family: 'Inter', sans-serif;
+    /* Telugu and Devanagari fonts take over for replies in those scripts */
+    font-family: 'Inter', 'Noto Sans Telugu', 'Noto Sans Devanagari', sans-serif;
 }
 
 body {
@@ -213,6 +217,11 @@ button {
     height: calc(100vh - 65px);
 }
 
+/* Each column scrolls on its own when it is taller than the screen */
+.tracker-section, .viewer-section {
+    overflow-y: auto;
+}
+
 .form-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -382,4 +391,49 @@ button {
     .dashboard-grid { grid-template-columns: 1fr; height: auto; }
     .sidebar-layout { grid-template-columns: 1fr; height: auto; }
     .sheet-list-container { border-right: none; border-bottom: 1px solid var(--border-color); padding-bottom: 16px; max-height: 150px;}
+}
+
+/* Live status and review highlight */
+.data-table tr.needs-review td {
+    background: var(--review-bg);
+}
+
+.data-table tr.needs-review td:first-child {
+    box-shadow: inset 3px 0 0 var(--review-border);
+}
+
+/* CHECK_ANSWER: possibly not the parent's voice (short or low confidence) */
+.data-table tr.check-answer td {
+    background: var(--check-bg);
+}
+
+.data-table tr.check-answer td:first-child {
+    box-shadow: inset 3px 0 0 var(--error);
+}
+
+.multilingual {
+    line-height: 1.7;
+}
+
+.subheading {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 8px;
+}
+
+.subheading h3 {
+    font-size: 1rem;
+    color: var(--primary);
+}
+
+.muted {
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+}
+
+.small-btn {
+    font-size: 0.8rem;
+    padding: 6px 10px;
+    margin-bottom: 10px;
 }

@@ -1,267 +1,366 @@
-let currentFaculty = null;
-let currentSubject = null;
+// All text from the server is shown with textContent, never innerHTML,
+// so a transcript can never inject HTML into the page.
 
-document.addEventListener("DOMContentLoaded", () => {
-    const today = new Date().toISOString().split('T')[0];
-    document.getElementById("dateInput").value = today;
+const POLL_EVERY_MS = 3000;
+const POLL_FOR_AT_MOST_MS = 10 * 60 * 1000;
+const FINISHED_STATUSES = ["Completed", "Error"];
+const LANGUAGE_NAMES = { en: "English", te: "Telugu", hi: "Hindi", auto: "Auto" };
+
+let pollTimer = null;
+let currentBatch = null; // { date, rolls: {roll: {status, language, reason}} }
+
+const $ = (id) => document.getElementById(id);
+
+document.addEventListener("DOMContentLoaded", async () => {
+    $("dateInput").value = localDateString();
+
+    $("loginForm").addEventListener("submit", (event) => { event.preventDefault(); login(); });
+    $("logoutBtn").addEventListener("click", logout);
+    $("startCallsBtn").addEventListener("click", startCalls);
+    $("retryPendingBtn").addEventListener("click", retryPending);
+
+    // Still logged in from before? (session cookie)
+    const response = await fetch("/api/me");
+    if (response.ok) showDashboard(await response.json());
 });
 
-async function login() {
-    const email = document.getElementById("emailInput").value.toLowerCase().trim();
-    const password = document.getElementById("passwordInput").value;
+function localDateString() {
+    const now = new Date();
+    now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+    return now.toISOString().split("T")[0];
+}
 
-    if (!email || !password) {
-        alert("Please enter both email and password.");
-        return;
+// Fetch wrapper: sends the session cookie and returns to login on 401
+async function api(path, options = {}) {
+    const response = await fetch(path, { credentials: "same-origin", ...options });
+    if (response.status === 401) {
+        showLogin();
+        throw new Error("Please log in again.");
     }
+    let data = null;
+    try { data = await response.json(); } catch (e) { /* empty body */ }
+    if (!response.ok) {
+        throw new Error((data && data.detail) || `Request failed (${response.status})`);
+    }
+    return data;
+}
 
-    // Verify credentials on the server, which returns the faculty name and subject
-    let user;
+function postJson(path, body) {
+    return api(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+    });
+}
+
+// ---------------- LOGIN ----------------
+
+async function login() {
+    const email = $("emailInput").value.toLowerCase().trim();
+    const password = $("passwordInput").value;
+    $("loginError").classList.add("hidden");
+
     try {
         const response = await fetch("/api/login", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ email: email, password: password })
+            body: JSON.stringify({ email, password }),
         });
         const data = await response.json();
-
         if (!response.ok) {
-            alert(`Authentication Failed: ${data.detail || "Invalid email or password."}`);
+            $("loginError").textContent = data.detail || "Invalid email or password.";
+            $("loginError").classList.remove("hidden");
             return;
         }
-
-        user = data;
+        $("passwordInput").value = "";
+        showDashboard(data);
     } catch (e) {
-        alert("Network Failure: Could not reach the API.");
-        return;
+        $("loginError").textContent = "Network failure: could not reach the server.";
+        $("loginError").classList.remove("hidden");
     }
-
-    currentFaculty = user.name;
-    currentSubject = user.subject;
-
-    document.getElementById("facultyNameDisplay").innerText = currentFaculty;
-    document.getElementById("subject").value = currentSubject;
-
-    // Transition UI
-    document.getElementById("loginView").classList.remove("active");
-    setTimeout(() => {
-        document.getElementById("loginView").style.display = "none";
-        document.getElementById("dashboardView").classList.remove("hidden");
-        setTimeout(() => {
-            document.getElementById("dashboardView").classList.add("active");
-            // Load Sheets automatically upon dashboard view
-            fetchWorksheets();
-        }, 50);
-    }, 400);
 }
 
-function logout() {
-    currentFaculty = null;
-    currentSubject = null;
-
-    document.getElementById("rolls").value = "";
-    document.getElementById("status").className = "status-box hidden";
-    document.getElementById("emailInput").value = "";
-    document.getElementById("passwordInput").value = "";
-
-    document.getElementById("dashboardView").classList.remove("active");
-    setTimeout(() => {
-        document.getElementById("dashboardView").classList.add("hidden");
-        document.getElementById("loginView").style.display = "flex";
-        setTimeout(() => {
-            document.getElementById("loginView").classList.add("active");
-        }, 50);
-    }, 400);
+async function logout() {
+    stopPolling();
+    try { await fetch("/api/logout", { method: "POST" }); } catch (e) { /* ignore */ }
+    $("rolls").value = "";
+    $("status").className = "status-box hidden";
+    $("liveStatus").classList.add("hidden");
+    showLogin();
 }
+
+function showDashboard(user) {
+    $("facultyNameDisplay").textContent = user.name;
+    $("subject").value = user.subject;
+    $("loginView").classList.remove("active");
+    $("loginView").style.display = "none";
+    $("dashboardView").classList.remove("hidden");
+    $("dashboardView").classList.add("active");
+    fetchWorksheets();
+}
+
+function showLogin() {
+    stopPolling();
+    $("dashboardView").classList.remove("active");
+    $("dashboardView").classList.add("hidden");
+    $("loginView").style.display = "flex";
+    $("loginView").classList.add("active");
+}
+
+// ---------------- START CALLS ----------------
 
 async function startCalls() {
-    pollResults();
-
-    const subject = document.getElementById("subject").value;
-    const department = document.getElementById("department").value;
-    const section = document.getElementById("section").value;
-
-    // ✅ FIXED YEAR EXTRACTION (IMPORTANT)
-    const yearDropdown = document.getElementById("className");
-    const year = yearDropdown.options[yearDropdown.selectedIndex].textContent.trim();
-
-    const rollsInput = document.getElementById("rolls").value;
-
-    const rolls = rollsInput
-        .split(/\s|,|\n/)
-        .filter(r => r.trim() !== "");
+    const yearDropdown = $("className");
+    const rolls = $("rolls").value.split(/[\s,]+/).filter((r) => r.trim() !== "");
 
     if (rolls.length === 0) {
         showStatus("Error: Please enter at least one roll number.", "error");
         return;
     }
 
-    const btn = document.getElementById("startCallsBtn");
+    const btn = $("startCallsBtn");
     const btnText = btn.querySelector(".btn-text");
-    const spinner = document.getElementById("callSpinner");
-
     btn.disabled = true;
-    btnText.innerText = "Initiating...";
-    spinner.classList.remove("hidden");
-    document.getElementById("status").classList.add("hidden");
-
-    // ✅ DEBUG (keep this for now)
-    console.log("DEBUG PAYLOAD:", {
-        subject,
-        department,
-        section,
-        year,
-        rolls
-    });
+    btnText.textContent = "Initiating...";
+    $("callSpinner").classList.remove("hidden");
+    $("status").classList.add("hidden");
 
     try {
-        const response = await fetch("/start-calls", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                subject: subject,
-                department: department,
-                section: section,
-                year: year,   // ✅ now guaranteed
-                rolls: rolls
-            })
+        const data = await postJson("/start-calls", {
+            department: $("department").value,
+            section: $("section").value,
+            year: yearDropdown.options[yearDropdown.selectedIndex].textContent.trim(),
+            date: $("dateInput").value,
+            rolls,
         });
 
-        const data = await response.json();
+        const failed = data.results.filter((r) => r.status !== "Calling");
+        const lines = data.results.map((r) => `• ${r.roll}: ${r.status}`);
+        showStatus("Transmission Results:\n" + lines.join("\n"), failed.length ? "error" : "success");
 
-        if (data.results && data.results.length > 0) {
-            let hasErrors = false;
-            let statusText = "Transmission Results:\n";
-
-            data.results.forEach(res => {
-                statusText += `• ${res.roll}: ${res.status}\n`;
-                if (res.status !== "Calling") hasErrors = true;
-            });
-
-            showStatus(statusText, hasErrors ? "error" : "success");
-        } else {
-            showStatus(data.message || "Operations completed.", "success");
-        }
-
+        startBatch(data.date, data.results);
         setTimeout(fetchWorksheets, 2500);
-
     } catch (e) {
-        showStatus("Network Failure: Could not reach the API.", "error");
+        showStatus(`Error: ${e.message}`, "error");
     } finally {
         btn.disabled = false;
-        btnText.innerText = "Initiate Calls";
-        spinner.classList.add("hidden");
+        btnText.textContent = "Initiate Calls";
+        $("callSpinner").classList.add("hidden");
     }
 }
 
 function showStatus(message, type) {
-    const statusBox = document.getElementById("status");
-    statusBox.innerText = message;
+    const statusBox = $("status");
+    statusBox.textContent = message;
     statusBox.className = `status-box ${type}`;
+}
+
+// ---------------- LIVE CALL STATUS ----------------
+
+function startBatch(date, results) {
+    currentBatch = { date, rolls: {} };
+    results.forEach((r) => {
+        currentBatch.rolls[r.roll] = { status: r.status, language: r.language || "", reason: "" };
+    });
+    renderLiveStatus();
+
+    const calling = results.some((r) => r.status === "Calling");
+    if (calling) startPolling();
+    else $("liveStatus").classList.add("hidden");
+}
+
+function startPolling() {
+    // Only ever one interval
+    if (pollTimer !== null) clearInterval(pollTimer);
+    $("liveStatus").classList.remove("hidden");
+    const startedAt = Date.now();
+    $("liveStatusNote").textContent = "Updating every 3 seconds…";
+
+    pollTimer = setInterval(async () => {
+        if (Date.now() - startedAt > POLL_FOR_AT_MOST_MS) {
+            stopPolling();
+            showStatus("Stopped following the calls after 10 minutes. Check the transcripts for results.", "error");
+            return;
+        }
+        try {
+            const data = await api(`/results?date=${encodeURIComponent(currentBatch.date)}`);
+            Object.keys(currentBatch.rolls).forEach((roll) => {
+                const row = currentBatch.rolls[roll];
+                if (row.status === "Calling" || row.status === "Processing") {
+                    if (data[roll]) Object.assign(row, data[roll]);
+                }
+            });
+            renderLiveStatus();
+            if (allCallsFinished()) {
+                stopPolling();
+                showStatus("All calls finished:\n" + Object.entries(currentBatch.rolls)
+                    .map(([roll, row]) => `• ${roll}: ${row.status}${row.reason ? " – " + row.reason : ""}`)
+                    .join("\n"), "success");
+                fetchWorksheets();
+            }
+        } catch (e) {
+            stopPolling();
+            showStatus(`Error: ${e.message}`, "error");
+        }
+    }, POLL_EVERY_MS);
+}
+
+function stopPolling() {
+    if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+    }
+    // The table is only shown while calls are running
+    $("liveStatus").classList.add("hidden");
+}
+
+function allCallsFinished() {
+    return Object.values(currentBatch.rolls).every(
+        (row) => row.status !== "Calling" && row.status !== "Processing"
+    );
+}
+
+function renderLiveStatus() {
+    const tbody = $("liveStatusBody");
+    tbody.replaceChildren();
+    Object.entries(currentBatch.rolls).forEach(([roll, row]) => {
+        const tr = document.createElement("tr");
+        if (row.needs_review) tr.classList.add("needs-review");
+        if (row.status === "Check answer") tr.classList.add("check-answer");
+        addCell(tr, roll, "strong");
+        addCell(tr, row.status);
+        addCell(tr, LANGUAGE_NAMES[row.language] || row.language || "—");
+        addReasonCell(tr, row.reason);
+        tbody.appendChild(tr);
+    });
+    $("liveStatus").classList.remove("hidden");
 }
 
 // ---------------- TRANSCRIPT VIEWER ----------------
 
-async function fetchWorksheets() {
-    const listEl = document.getElementById("sheetList");
+async function updatePendingButton() {
     try {
-        const response = await fetch("/api/worksheets");
-        const sheets = await response.json();
-
-        listEl.innerHTML = ""; // clear loading
-
-        if (!sheets || sheets.length === 0) {
-            listEl.innerHTML = "<li class='loading-text'>No sheets found.</li>";
-            return;
-        }
-
-        // Sort sheets descending assuming they contain dates (YYYY-MM-DD...)
-        sheets.sort((a, b) => b.title.localeCompare(a.title));
-
-        sheets.forEach(sheet => {
-            const li = document.createElement("li");
-            li.innerText = sheet.title;
-            li.onclick = () => loadSheetData(sheet.title, li);
-            listEl.appendChild(li);
-        });
-
+        const data = await api("/api/pending-count");
+        $("retryPendingBtn").classList.toggle("hidden", !data.pending);
+        $("retryPendingBtn").textContent = `Retry unsaved rows (${data.pending})`;
     } catch (e) {
-        listEl.innerHTML = "<li class='loading-text' style='color:red;'>Failed to load network routes.</li>";
+        $("retryPendingBtn").classList.add("hidden");
     }
 }
 
-async function loadSheetData(title, listItemElement) {
-    // UI Highlights
-    document.querySelectorAll(".sheet-list li").forEach(li => li.classList.remove("active-sheet"));
-    if (listItemElement) listItemElement.classList.add("active-sheet");
-
-    document.getElementById("tablePlaceholder").classList.add("hidden");
-    const table = document.getElementById("transcriptTable");
-    const spinner = document.getElementById("tableSpinner");
-    const tbody = document.getElementById("transcriptBody");
-
-    table.classList.add("hidden");
-    spinner.classList.remove("hidden");
-    tbody.innerHTML = "";
-
+async function fetchWorksheets() {
+    updatePendingButton();
+    const listEl = $("sheetList");
     try {
-        const response = await fetch(`/api/worksheets/${encodeURIComponent(title)}`);
-        const data = await response.json();
+        const sheets = await api("/api/worksheets");
+        listEl.replaceChildren();
 
-        if (!data || data.length === 0) {
-            document.getElementById("tablePlaceholder").innerText = "No records found in this transcript.";
-            document.getElementById("tablePlaceholder").classList.remove("hidden");
-            spinner.classList.add("hidden");
+        if (!sheets || sheets.length === 0) {
+            listEl.appendChild(textItem("No sheets found."));
             return;
         }
 
-        data.forEach(row => {
+        // Newest first (titles start with YYYY-MM-DD)
+        sheets.sort((a, b) => b.title.localeCompare(a.title));
+        sheets.forEach((sheet) => {
+            const li = document.createElement("li");
+            li.textContent = sheet.title;
+            li.addEventListener("click", () => loadSheetData(sheet.title, li));
+            listEl.appendChild(li);
+        });
+    } catch (e) {
+        listEl.replaceChildren(textItem(`Failed to load sheets: ${e.message}`));
+    }
+}
+
+function textItem(text) {
+    const li = document.createElement("li");
+    li.className = "loading-text";
+    li.textContent = text;
+    return li;
+}
+
+async function loadSheetData(title, listItemElement) {
+    document.querySelectorAll(".sheet-list li").forEach((li) => li.classList.remove("active-sheet"));
+    if (listItemElement) listItemElement.classList.add("active-sheet");
+
+    const placeholder = $("tablePlaceholder");
+    const table = $("transcriptTable");
+    const spinner = $("tableSpinner");
+    const tbody = $("transcriptBody");
+
+    placeholder.classList.add("hidden");
+    table.classList.add("hidden");
+    spinner.classList.remove("hidden");
+    tbody.replaceChildren();
+
+    try {
+        const data = await api(`/api/worksheets/${encodeURIComponent(title)}`);
+        spinner.classList.add("hidden");
+
+        if (!data || data.length === 0) {
+            placeholder.textContent = "No records found in this transcript.";
+            placeholder.classList.remove("hidden");
+            return;
+        }
+
+        data.forEach((row) => {
             const tr = document.createElement("tr");
-            tr.innerHTML = `
-                <td><strong>${row.roll || 'N/A'}</strong></td>
-                <td><span class="${getColorForReason(row.reason)}">${row.reason || 'Pending'}</span></td>
-                <td><small>${row.transcript || '—'}</small></td>
-            `;
+            if (String(row.needs_review).toUpperCase() === "TRUE") tr.classList.add("needs-review");
+            // Short or low-confidence answer: may be a network announcement
+            if (row.call_status === "CHECK_ANSWER") tr.classList.add("check-answer");
+            addCell(tr, row.time || "—");
+            addCell(tr, row.roll || "N/A", "strong");
+            addCell(tr, LANGUAGE_NAMES[row.language] || row.language || "—");
+            addReasonCell(tr, row.reason);
+            addCell(tr, row.call_status || "—");
+            // Old sheets only have "transcript"
+            addCell(tr, row.original_transcript || row.transcript || "—", "small", "multilingual");
+            addCell(tr, row.english_text || (row.language === "en" ? row.transcript : "") || "—", "small");
             tbody.appendChild(tr);
         });
-
-        spinner.classList.add("hidden");
         table.classList.remove("hidden");
     } catch (e) {
         spinner.classList.add("hidden");
-        document.getElementById("tablePlaceholder").innerText = "Error loading transcript data.";
-        document.getElementById("tablePlaceholder").classList.remove("hidden");
+        placeholder.textContent = `Error loading transcript data: ${e.message}`;
+        placeholder.classList.remove("hidden");
     }
+}
+
+function addCell(tr, text, wrapperTag, className) {
+    const td = document.createElement("td");
+    const target = wrapperTag ? document.createElement(wrapperTag) : td;
+    target.textContent = text;
+    if (className) td.classList.add(className);
+    if (wrapperTag) td.appendChild(target);
+    tr.appendChild(td);
+}
+
+function addReasonCell(tr, reason) {
+    const td = document.createElement("td");
+    const span = document.createElement("span");
+    span.className = getColorForReason(reason);
+    span.textContent = reason || "Pending";
+    td.appendChild(span);
+    tr.appendChild(td);
 }
 
 function getColorForReason(reason) {
     if (!reason) return "status-text pending";
     const r = reason.toString().toUpperCase();
-    if (r.includes('SICK')) return 'status-text sick';
-    if (r.includes('TRAVEL')) return 'status-text travel';
-    if (r.includes('FUNCTION')) return 'status-text fn';
-    return 'status-text pending';
+    if (r.includes("SICK")) return "status-text sick";
+    if (r.includes("TRAVEL")) return "status-text travel";
+    if (r.includes("FUNCTION")) return "status-text fn";
+    return "status-text pending";
 }
 
-
-
-function pollResults() {
-
-    setInterval(async () => {
-
-        const res = await fetch("/results");
-        const data = await res.json();
-
-        const rows = document.querySelectorAll("#resultsTable tbody tr");
-
-        rows.forEach(row => {
-            const roll = row.children[0].innerText;
-
-            if (data[roll]) {
-                row.children[1].innerText = data[roll].status;
-                row.children[2].innerText = data[roll].reason;
-            }
-        });
-
-    }, 3000); // every 3 seconds
+async function retryPending() {
+    try {
+        const result = await postJson("/api/retry-pending", {});
+        showStatus(`Saved ${result.saved} queued row(s); ${result.still_pending} still waiting.`,
+            result.still_pending ? "error" : "success");
+        if (result.saved) fetchWorksheets();
+    } catch (e) {
+        showStatus(`Error: ${e.message}`, "error");
+    }
 }
